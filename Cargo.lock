@@ -53,6 +53,8 @@ dependencies = [
  "rune-adblock",
  "rune-kit",
  "rune-theme-opencode",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

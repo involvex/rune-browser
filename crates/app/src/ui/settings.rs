@@ -52,13 +52,25 @@ pub fn pane(s: &State, k: &Kit) -> rune::El {
                 .key("settings-home"),
         )
         .child(
+            Button::new("History")
+                .on_press(|s: &mut State| s.pane = crate::SidebarPane::History)
+                .build(k)
+                .key("settings-history"),
+        )
+        .child(
+            Button::new("Bookmarks")
+                .on_press(|s: &mut State| s.pane = crate::SidebarPane::Bookmarks)
+                .build(k)
+                .key("settings-bookmarks"),
+        )
+        .child(
             Button::new("Back to browsing")
                 .on_press(|s: &mut State| s.pane = crate::SidebarPane::None)
                 .build(k)
                 .key("settings-close"),
         )
         .child(
-            text("History, bookmarks, downloads, and extra filter lists can plug in here later.")
+            text("Downloads and extra filter lists can plug in here later.")
                 .font(FONT_UI)
                 .color(k.c.text_muted),
         )

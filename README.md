@@ -1,6 +1,6 @@
 # rune-browser
 
-A light Rune desktop browser with tabbed WebView2 pages, HTML5 video, and ad blocking.
+A light Rune desktop browser with tabbed WebView2 pages, HTML5 video, ad blocking, history, and bookmarks. Settings, open tabs, history, and bookmarks persist in the local app-state folder.
 
 ## Develop (desktop)
 

@@ -13,6 +13,10 @@ fn main() {
 
     let (engine, engine_error) = engine::platform_engine(adblocker.clone());
     rune_browser::desktop_spec()
-        .with_init(move || rune_browser::State::with_engine(engine, adblocker, engine_error))
+        .with_init(move || {
+            let mut state = rune_browser::State::with_engine(engine, adblocker, engine_error);
+            state.enable_persistence(rune_browser::default_profile_dir());
+            state
+        })
         .run();
 }

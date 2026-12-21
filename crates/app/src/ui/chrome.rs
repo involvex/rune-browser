@@ -81,6 +81,8 @@ pub fn toolbar(s: &State, k: &Kit) -> El {
     let loading = tab.map(|t| t.loading).unwrap_or(false);
     let blocked = tab.map(|t| t.blocked_count).unwrap_or(0);
     let address = tab.map(|t| &t.address);
+    let bookmarked = s.active_bookmarked();
+    let can_bookmark = s.active_tab().is_some_and(|t| crate::profile::is_recordable_url(&t.url));
     let reload_icon = if loading {
         &glyphs::CLOSE
     } else {
@@ -156,10 +158,50 @@ pub fn toolbar(s: &State, k: &Kit) -> El {
         .child(address_el)
         .child(shield)
         .child(
+            IconButton::new(if bookmarked {
+                &glyphs::STAR_FILLED
+            } else {
+                &glyphs::STAR
+            })
+            .variant(IconButtonVariant::Ghost)
+            .label(if bookmarked {
+                "Remove bookmark"
+            } else {
+                "Bookmark this page"
+            })
+            .help("Bookmark this page")
+            .pressed(bookmarked)
+            .disabled(!can_bookmark)
+            .on_press(|s: &mut State| s.toggle_bookmark())
+            .build(k)
+            .key("bookmark-button"),
+        )
+        .child(
+            IconButton::new(&glyphs::CLOCK)
+                .variant(IconButtonVariant::Ghost)
+                .label("History")
+                .help("History")
+                .pressed(s.pane == crate::SidebarPane::History)
+                .on_press(|s: &mut State| s.toggle_pane(crate::SidebarPane::History))
+                .build(k)
+                .key("history-button"),
+        )
+        .child(
+            IconButton::new(&glyphs::STAR)
+                .variant(IconButtonVariant::Ghost)
+                .label("Bookmarks")
+                .help("Bookmarks")
+                .pressed(s.pane == crate::SidebarPane::Bookmarks)
+                .on_press(|s: &mut State| s.toggle_pane(crate::SidebarPane::Bookmarks))
+                .build(k)
+                .key("bookmarks-button"),
+        )
+        .child(
             IconButton::new(&glyphs::INFO)
                 .variant(IconButtonVariant::Ghost)
                 .label("Settings")
-                .on_press(|s: &mut State| s.pane = crate::SidebarPane::Settings)
+                .pressed(s.pane == crate::SidebarPane::Settings)
+                .on_press(|s: &mut State| s.toggle_pane(crate::SidebarPane::Settings))
                 .build(k)
                 .key("settings-button"),
         )
@@ -192,10 +234,8 @@ pub fn error_banner(message: &str, k: &Kit) -> El {
 pub fn content(s: &State, k: &Kit) -> El {
     match s.pane {
         crate::SidebarPane::Settings => crate::ui::settings::pane(s, k),
-        crate::SidebarPane::History => placeholder(k, "History", "Browsing history will land here."),
-        crate::SidebarPane::Bookmarks => {
-            placeholder(k, "Bookmarks", "Saved pages will land here.")
-        }
+        crate::SidebarPane::History => crate::ui::library::history_pane(s, k),
+        crate::SidebarPane::Bookmarks => crate::ui::library::bookmarks_pane(s, k),
         crate::SidebarPane::None => {
             if s.active_tab().map(|t| t.is_new_tab).unwrap_or(true) {
                 crate::ui::new_tab::page(s, k)
@@ -213,16 +253,4 @@ pub fn content(s: &State, k: &Kit) -> El {
             }
         }
     }
-}
-
-fn placeholder(k: &Kit, title: &str, copy: &str) -> El {
-    rune::col()
-        .key("placeholder")
-        .w_full()
-        .h_full()
-        .padding(24.0)
-        .gap(8.0)
-        .fill(k.c.layer_01)
-        .child(text(title).font(FONT_MD).color(k.c.text_base))
-        .child(text(copy).font(FONT_UI).color(k.c.text_muted))
 }

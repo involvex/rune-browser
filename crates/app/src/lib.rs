@@ -1,14 +1,17 @@
 #![forbid(unsafe_code)]
 
+mod profile;
 mod ui;
 mod view;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use adblock::{host_of, AdBlocker};
 use engine::{BrowserEngine, EngineCommand, EngineEvent, MockEngine, TabId};
 use rune::{AppSpec, Key, KeyEvent, NativeView, TextEdit, Tx, Waker};
 
+pub use profile::{default_profile_dir, Bookmark, HistoryEntry};
 pub use view::view;
 
 pub const TITLE: &str = "Rune Browser";
@@ -35,6 +38,7 @@ pub struct TabState {
     pub blocked_count: u32,
     pub view: NativeView,
     pub is_new_tab: bool,
+    skip_history: bool,
 }
 
 impl TabState {
@@ -51,6 +55,7 @@ impl TabState {
             blocked_count: 0,
             view: NativeView::new(),
             is_new_tab: true,
+            skip_history: false,
         }
     }
 }
@@ -83,9 +88,14 @@ pub struct State {
     pub shield_open: bool,
     pub pane: SidebarPane,
     pub settings: BrowserSettings,
+    pub history: Vec<HistoryEntry>,
+    pub bookmarks: Vec<Bookmark>,
+    pub library_query: TextEdit,
     pub engine_error: Option<String>,
     pub engine: Box<dyn BrowserEngine>,
     pub adblocker: Arc<AdBlocker>,
+    profile_dir: Option<PathBuf>,
+    saved_snapshot: Option<String>,
 }
 
 impl Default for State {
@@ -112,9 +122,14 @@ impl State {
             shield_open: false,
             pane: SidebarPane::None,
             settings: BrowserSettings::new(),
+            history: Vec::new(),
+            bookmarks: Vec::new(),
+            library_query: TextEdit::new(""),
             engine_error,
             engine,
             adblocker,
+            profile_dir: None,
+            saved_snapshot: None,
         };
         state.settings.adblock_enabled = state.adblocker.enabled();
         state.settings.block_cosmetic = state.adblocker.cosmetic_enabled();
@@ -152,6 +167,7 @@ impl State {
         }
         self.focus_active();
         self.pane = SidebarPane::None;
+        self.persist_if_changed();
     }
 
     pub fn close_tab(&mut self, id: u64) {
@@ -170,12 +186,14 @@ impl State {
             self.active -= 1;
         }
         self.focus_active();
+        self.persist_if_changed();
     }
 
     pub fn select_tab(&mut self, id: u64) {
         if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
             self.active = index;
             self.focus_active();
+            self.persist_if_changed();
         }
     }
 
@@ -200,6 +218,8 @@ impl State {
             tab.address = TextEdit::new("");
             tab.loading = false;
             tab.progress = 0.0;
+            tab.skip_history = false;
+            self.persist_if_changed();
             return;
         }
         tab.is_new_tab = false;
@@ -213,6 +233,7 @@ impl State {
             url,
         });
         self.pane = SidebarPane::None;
+        self.persist_if_changed();
     }
 
     pub fn go_back(&mut self) {
@@ -258,11 +279,13 @@ impl State {
     pub fn set_adblock_enabled(&mut self, enabled: bool) {
         self.settings.adblock_enabled = enabled;
         self.adblocker.set_enabled(enabled);
+        self.persist_if_changed();
     }
 
     pub fn set_cosmetic_enabled(&mut self, enabled: bool) {
         self.settings.block_cosmetic = enabled;
         self.adblocker.set_cosmetic_enabled(enabled);
+        self.persist_if_changed();
     }
 
     pub fn pause_active_host(&mut self, paused: bool) {
@@ -285,6 +308,222 @@ impl State {
             self.engine.send(EngineCommand::Reload {
                 tab: TabId(tab.id),
             });
+        }
+        self.persist_if_changed();
+    }
+
+    pub fn toggle_pane(&mut self, pane: SidebarPane) {
+        self.pane = if self.pane == pane {
+            SidebarPane::None
+        } else {
+            pane
+        };
+        if self.pane != SidebarPane::None {
+            self.library_query = TextEdit::new("");
+        }
+        self.shield_open = false;
+    }
+
+    pub fn open_library_url(&mut self, url: String) {
+        self.navigate_active(url);
+    }
+
+    pub fn active_bookmarked(&self) -> bool {
+        self.active_tab()
+            .map(|t| self.is_bookmarked(&t.url))
+            .unwrap_or(false)
+    }
+
+    pub fn is_bookmarked(&self, url: &str) -> bool {
+        self.bookmarks.iter().any(|b| b.url == url)
+    }
+
+    pub fn toggle_bookmark(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if !profile::is_recordable_url(&tab.url) {
+            return;
+        }
+        let url = tab.url.clone();
+        let title = if tab.title.is_empty() {
+            host_of(&url)
+        } else {
+            tab.title.clone()
+        };
+        if self.is_bookmarked(&url) {
+            self.remove_bookmark(&url);
+            return;
+        }
+        self.bookmarks.push(Bookmark {
+            url,
+            title,
+            created_at_ms: profile::now_ms(),
+        });
+        self.persist_if_changed();
+    }
+
+    pub fn remove_bookmark(&mut self, url: &str) {
+        let before = self.bookmarks.len();
+        self.bookmarks.retain(|b| b.url != url);
+        if self.bookmarks.len() != before {
+            self.persist_if_changed();
+        }
+    }
+
+    pub fn clear_history(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        self.history.clear();
+        self.persist_if_changed();
+    }
+
+    pub fn enable_persistence(&mut self, dir: PathBuf) {
+        self.profile_dir = Some(dir);
+        if let Some(dir) = self.profile_dir.clone()
+            && let Some(saved) = profile::load_profile(&dir)
+        {
+            self.apply_profile(saved);
+        }
+        self.persist_if_changed();
+    }
+
+    fn apply_profile(&mut self, saved: profile::Profile) {
+        self.settings.homepage = TextEdit::new(saved.settings.homepage);
+        self.settings.search_engine_url = TextEdit::new(saved.settings.search_engine_url);
+        self.settings.adblock_enabled = saved.settings.adblock_enabled;
+        self.settings.block_cosmetic = saved.settings.block_cosmetic;
+        self.settings.paused_hosts = saved.settings.paused_hosts;
+        self.adblocker.set_enabled(self.settings.adblock_enabled);
+        self.adblocker
+            .set_cosmetic_enabled(self.settings.block_cosmetic);
+        self.adblocker
+            .set_paused_hosts(self.settings.paused_hosts.clone());
+        self.history = saved.history;
+        self.bookmarks = saved.bookmarks;
+        self.restore_session(saved.session);
+    }
+
+    fn restore_session(&mut self, session: profile::StoredSession) {
+        if session.tabs.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        for id in ids {
+            self.engine.send(EngineCommand::CloseTab { tab: TabId(id) });
+        }
+        self.tabs.clear();
+        self.active = 0;
+        for stored in session.tabs {
+            if profile::is_recordable_url(&stored.url) {
+                self.open_tab(Some(stored.url.clone()));
+                if let Some(tab) = self.active_tab_mut() {
+                    if !stored.title.is_empty() {
+                        tab.title = stored.title;
+                    }
+                    tab.skip_history = true;
+                }
+            } else {
+                self.open_tab(None);
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.skip_history = true;
+                }
+            }
+        }
+        if session.active < self.tabs.len() {
+            self.active = session.active;
+            self.focus_active();
+        }
+        self.pane = SidebarPane::None;
+        self.sync_engine();
+        let events = self.engine.drain_events();
+        if !events.is_empty() {
+            self.apply_events(events);
+        }
+    }
+
+    fn snapshot_profile(&self) -> profile::Profile {
+        profile::Profile {
+            settings: profile::StoredSettings {
+                homepage: self.settings.homepage.text.clone(),
+                search_engine_url: self.settings.search_engine_url.text.clone(),
+                adblock_enabled: self.settings.adblock_enabled,
+                paused_hosts: self.settings.paused_hosts.clone(),
+                block_cosmetic: self.settings.block_cosmetic,
+            },
+            session: profile::StoredSession {
+                active: self.active,
+                tabs: self
+                    .tabs
+                    .iter()
+                    .map(|tab| profile::StoredTab {
+                        url: if tab.is_new_tab {
+                            String::new()
+                        } else {
+                            tab.url.clone()
+                        },
+                        title: tab.title.clone(),
+                    })
+                    .collect(),
+            },
+            history: self.history.clone(),
+            bookmarks: self.bookmarks.clone(),
+        }
+    }
+
+    fn persist_if_changed(&mut self) {
+        let Some(dir) = self.profile_dir.clone() else {
+            return;
+        };
+        let profile = self.snapshot_profile();
+        let Ok(text) = serde_json::to_string(&profile) else {
+            return;
+        };
+        if self.saved_snapshot.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        if profile::save_profile(&dir, &profile).is_ok() {
+            self.saved_snapshot = Some(text);
+        }
+    }
+
+    fn record_visit(&mut self, url: &str, title: &str) {
+        if !profile::is_recordable_url(url) {
+            return;
+        }
+        let title = if title.is_empty() {
+            host_of(url)
+        } else {
+            title.to_string()
+        };
+        if let Some(last) = self.history.last_mut()
+            && last.url == url
+        {
+            last.title = title;
+            last.visited_at_ms = profile::now_ms();
+            return;
+        }
+        self.history.push(HistoryEntry {
+            url: url.to_string(),
+            title,
+            visited_at_ms: profile::now_ms(),
+        });
+        if self.history.len() > profile::MAX_HISTORY {
+            let extra = self.history.len() - profile::MAX_HISTORY;
+            self.history.drain(0..extra);
+        }
+    }
+
+    fn update_visit_title(&mut self, url: &str, title: &str) {
+        if title.is_empty() {
+            return;
+        }
+        if let Some(entry) = self.history.iter_mut().rev().find(|e| e.url == url) {
+            entry.title = title.to_string();
+        }
+        if let Some(bookmark) = self.bookmarks.iter_mut().find(|b| b.url == url) {
+            bookmark.title = title.to_string();
         }
     }
 
@@ -325,18 +564,34 @@ impl State {
         for event in events {
             match event {
                 EngineEvent::UrlChanged { tab, url } => {
+                    let mut record = false;
+                    let mut title = String::new();
                     if let Some(state) = self.tab_mut(tab) {
+                        let skip = state.skip_history;
+                        state.skip_history = false;
                         state.url = url.clone();
                         state.is_new_tab = url.is_empty() || url == "about:blank";
-                        state.address = TextEdit::new(url);
+                        state.address = TextEdit::new(url.clone());
+                        title = state.title.clone();
+                        record = !skip;
+                    }
+                    if record {
+                        self.record_visit(&url, &title);
                     }
                 }
                 EngineEvent::TitleChanged { tab, title } => {
+                    let url = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab.0)
+                        .map(|t| t.url.clone())
+                        .unwrap_or_default();
                     if let Some(state) = self.tab_mut(tab)
                         && !title.is_empty()
                     {
-                        state.title = title;
+                        state.title = title.clone();
                     }
+                    self.update_visit_title(&url, &title);
                 }
                 EngineEvent::LoadingChanged { tab, loading } => {
                     if let Some(state) = self.tab_mut(tab) {
@@ -447,11 +702,12 @@ fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     s.sync_engine();
     let pending = s.engine.needs_frame();
     let events = s.engine.drain_events();
-    if events.is_empty() {
-        return pending;
+    let had_events = !events.is_empty();
+    if had_events {
+        s.apply_events(events);
     }
-    s.apply_events(events);
-    true
+    s.persist_if_changed();
+    pending || had_events
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -496,6 +752,18 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.go_forward();
         return true;
     }
+    if ev.is_command('d') {
+        s.toggle_bookmark();
+        return true;
+    }
+    if ev.is_command('h') {
+        s.toggle_pane(SidebarPane::History);
+        return true;
+    }
+    if ev.is_command('b') && ev.mods.shift {
+        s.toggle_pane(SidebarPane::Bookmarks);
+        return true;
+    }
     false
 }
 
@@ -527,6 +795,9 @@ mod tests {
         assert!(rt.find("toolbar").is_some());
         assert!(rt.find("address-bar").is_some());
         assert!(rt.find("shield-button").is_some());
+        assert!(rt.find("bookmark-button").is_some());
+        assert!(rt.find("history-button").is_some());
+        assert!(rt.find("bookmarks-button").is_some());
         assert!(rt.find("new-tab-page").is_some());
     }
 
@@ -623,5 +894,97 @@ mod tests {
             Some("https://example.com")
         );
         assert!(!state.active_tab().unwrap().is_new_tab);
+    }
+
+    fn temp_profile_dir(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "rune-browser-{label}-{}-{}",
+            std::process::id(),
+            profile::now_ms()
+        ))
+    }
+
+    fn drain(state: &mut State) {
+        state.sync_engine();
+        let events = state.engine.drain_events();
+        state.apply_events(events);
+    }
+
+    #[test]
+    fn visits_are_recorded_in_history() {
+        let mut state = State::default();
+        state.navigate_active("https://example.com/docs".into());
+        drain(&mut state);
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history[0].url, "https://example.com/docs");
+        assert_eq!(state.history[0].title, "example.com");
+    }
+
+    #[test]
+    fn bookmark_toggle_and_remove() {
+        let mut state = State::default();
+        state.navigate_active("https://example.com".into());
+        drain(&mut state);
+        assert!(!state.active_bookmarked());
+        state.toggle_bookmark();
+        assert!(state.active_bookmarked());
+        assert_eq!(state.bookmarks.len(), 1);
+        state.toggle_bookmark();
+        assert!(!state.active_bookmarked());
+        state.toggle_bookmark();
+        state.remove_bookmark("https://example.com");
+        assert!(state.bookmarks.is_empty());
+    }
+
+    #[test]
+    fn history_and_bookmarks_panes_render() {
+        let mut state = State::default();
+        state.navigate_active("https://example.com".into());
+        drain(&mut state);
+        state.toggle_bookmark();
+        state.pane = SidebarPane::History;
+        let mut history = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        history.frame(0.0);
+        assert!(history.find("history-pane").is_some());
+        assert!(history.find("history-row-0").is_some());
+
+        let mut bookmarks_state = State::default();
+        bookmarks_state.navigate_active("https://example.com".into());
+        drain(&mut bookmarks_state);
+        bookmarks_state.toggle_bookmark();
+        bookmarks_state.pane = SidebarPane::Bookmarks;
+        let mut bookmarks =
+            Runtime::new(bookmarks_state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        bookmarks.frame(0.0);
+        assert!(bookmarks.find("bookmarks-pane").is_some());
+        assert!(bookmarks.find("bookmark-row-0").is_some());
+    }
+
+    #[test]
+    fn settings_tabs_history_and_bookmarks_persist() {
+        let dir = temp_profile_dir("persist");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        state.set_adblock_enabled(false);
+        state.settings.homepage = TextEdit::new("https://home.example");
+        state.navigate_active("https://example.com/one".into());
+        drain(&mut state);
+        state.toggle_bookmark();
+        state.open_tab(Some("https://example.com/two".into()));
+        drain(&mut state);
+        state.persist_if_changed();
+
+        let mut restored = State::default();
+        restored.enable_persistence(dir.clone());
+        assert!(!restored.settings.adblock_enabled);
+        assert_eq!(restored.settings.homepage.text, "https://home.example");
+        assert_eq!(restored.tabs.len(), 2);
+        assert_eq!(restored.tabs[0].url, "https://example.com/one");
+        assert_eq!(restored.tabs[1].url, "https://example.com/two");
+        assert_eq!(restored.active, 1);
+        assert_eq!(restored.history.len(), 2);
+        assert_eq!(restored.bookmarks.len(), 1);
+        assert_eq!(restored.bookmarks[0].url, "https://example.com/one");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
