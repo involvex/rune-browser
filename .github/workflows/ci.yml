@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Involvex Rust CI
+        uses: involvex/rust-ci@v1
+        with:
+          components: clippy, rustfmt
+          test-args: "--workspace"
+          clippy-args: "--workspace --all-targets -- -D warnings"
+
+      - name: Format
+        run: cargo fmt --all -- --check
