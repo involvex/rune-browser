@@ -1,0 +1,4 @@
+[dev]
+patch = ["crates/app/src/view.rs", "crates/app/src/ui/**/*.rs"]
+features = []
+bin = "rune-browser"

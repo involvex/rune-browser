@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/app",
+    "crates/desktop",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "668869001c7c4e04ee1619a4f585638ed8a660ee" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "668869001c7c4e04ee1619a4f585638ed8a660ee" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "668869001c7c4e04ee1619a4f585638ed8a660ee" }
+
+[profile.rune-hot]
+inherits = "dev"
+debug = 0
+incremental = true
