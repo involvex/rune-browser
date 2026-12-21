@@ -14,6 +14,7 @@ use engine::{BrowserEngine, EngineCommand, EngineEvent, MockEngine, TabId};
 use rune::{AppSpec, Key, KeyEvent, NativeView, TextEdit, Tx, Waker};
 
 pub use profile::{Bookmark, HistoryEntry, StoredFilterList, default_profile_dir};
+pub use ui::TITLEBAR_H;
 pub use view::view;
 
 pub const TITLE: &str = "Rune Browser";
@@ -68,6 +69,7 @@ pub struct BrowserSettings {
     pub adblock_enabled: bool,
     pub paused_hosts: Vec<String>,
     pub block_cosmetic: bool,
+    pub theme: profile::ThemeChoice,
 }
 
 impl BrowserSettings {
@@ -78,6 +80,7 @@ impl BrowserSettings {
             adblock_enabled: true,
             paused_hosts: Vec::new(),
             block_cosmetic: true,
+            theme: profile::ThemeChoice::System,
         }
     }
 }
@@ -297,6 +300,11 @@ impl State {
     pub fn set_cosmetic_enabled(&mut self, enabled: bool) {
         self.settings.block_cosmetic = enabled;
         self.adblocker.set_cosmetic_enabled(enabled);
+        self.persist_if_changed();
+    }
+
+    pub fn set_theme(&mut self, theme: profile::ThemeChoice) {
+        self.settings.theme = theme;
         self.persist_if_changed();
     }
 
@@ -580,6 +588,7 @@ impl State {
         self.settings.adblock_enabled = saved.settings.adblock_enabled;
         self.settings.block_cosmetic = saved.settings.block_cosmetic;
         self.settings.paused_hosts = saved.settings.paused_hosts;
+        self.settings.theme = saved.settings.theme;
         self.adblocker.set_enabled(self.settings.adblock_enabled);
         self.adblocker
             .set_cosmetic_enabled(self.settings.block_cosmetic);
@@ -638,6 +647,7 @@ impl State {
                 adblock_enabled: self.settings.adblock_enabled,
                 paused_hosts: self.settings.paused_hosts.clone(),
                 block_cosmetic: self.settings.block_cosmetic,
+                theme: self.settings.theme,
             },
             session: profile::StoredSession {
                 active: self.active,
@@ -984,6 +994,7 @@ mod tests {
         let mut rt = runtime();
         rt.frame(0.0);
         assert!(rt.find("titlebar").is_some());
+        assert!(rt.find("brand-mark").is_some());
         assert!(rt.find("tab-strip").is_some());
         assert!(rt.find("toolbar").is_some());
         assert!(rt.find("address-bar").is_some());
@@ -1237,6 +1248,29 @@ mod tests {
         assert!(rt.find("settings-filter-url").is_some());
         assert!(rt.find("settings-filter-add").is_some());
         assert!(rt.find("settings-filter-0").is_some());
+        assert!(rt.find("settings-theme").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_choice_persists_and_resolves() {
+        assert!(!profile::ThemeChoice::Light.is_dark(true));
+        assert!(profile::ThemeChoice::Dark.is_dark(false));
+        assert!(profile::ThemeChoice::System.is_dark(true));
+        assert!(!profile::ThemeChoice::System.is_dark(false));
+
+        let dir = temp_profile_dir("theme");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        state.set_theme(profile::ThemeChoice::Light);
+        let mut restored = State::default();
+        restored.enable_persistence(dir.clone());
+        assert_eq!(restored.settings.theme, profile::ThemeChoice::Light);
+        restored.pane = SidebarPane::Settings;
+        let mut rt = Runtime::new(restored, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-theme").is_some());
+        assert!(rt.find("new-tab-page").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -23,6 +23,42 @@ pub struct Profile {
     pub filter_lists: Vec<StoredFilterList>,
 }
 
+/// Chrome palette. `system` follows the OS appearance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Light,
+            2 => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::System => 0,
+            Self::Light => 1,
+            Self::Dark => 2,
+        }
+    }
+
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::System => system_dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSettings {
     #[serde(default = "default_home")]
@@ -35,6 +71,8 @@ pub struct StoredSettings {
     pub paused_hosts: Vec<String>,
     #[serde(default = "default_true")]
     pub block_cosmetic: bool,
+    #[serde(default)]
+    pub theme: ThemeChoice,
 }
 
 impl Default for StoredSettings {
@@ -45,6 +83,7 @@ impl Default for StoredSettings {
             adblock_enabled: true,
             paused_hosts: Vec::new(),
             block_cosmetic: true,
+            theme: ThemeChoice::System,
         }
     }
 }
@@ -264,6 +303,7 @@ mod tests {
                 adblock_enabled: false,
                 paused_hosts: vec!["news.example".into()],
                 block_cosmetic: false,
+                theme: ThemeChoice::Dark,
             },
             session: StoredSession {
                 active: 1,
@@ -293,6 +333,9 @@ mod tests {
         save_profile(&dir, &profile).expect("save");
         let loaded = load_profile(&dir).expect("load");
         assert_eq!(loaded, profile);
+        let legacy = r#"{"settings":{"homepage":"https://example.com","search_engine_url":"https://duckduckgo.com/?q={}","adblock_enabled":true,"block_cosmetic":true}}"#;
+        let parsed: Profile = serde_json::from_str(legacy).expect("legacy profile");
+        assert_eq!(parsed.settings.theme, ThemeChoice::System);
         let _ = fs::remove_dir_all(&dir);
     }
 }

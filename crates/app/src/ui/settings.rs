@@ -1,5 +1,8 @@
 use rune::{El, ScrollSpec, TextStyle, col, row, text};
-use rune_kit::{Button, IconButton, IconButtonVariant, Kit, ListRow, Switch, TextInput, glyphs};
+use rune_kit::{
+    Button, IconButton, IconButtonVariant, Kit, ListRow, SegmentedControl, Switch, TextInput,
+    glyphs,
+};
 
 use crate::State;
 use crate::profile::{format_visited, now_ms};
@@ -56,6 +59,17 @@ pub fn pane(s: &State, k: &Kit) -> El {
         .w_full()
         .gap(14.0)
         .child(text("Settings").font(FONT_TITLE).color(k.c.text_base))
+        .child(text("Appearance").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            SegmentedControl::new(&["System", "Light", "Dark"], Some(s.settings.theme.index()))
+                .key("settings-theme")
+                .label("Theme")
+                .fit()
+                .on_pick(|s: &mut State, index, _| {
+                    s.set_theme(crate::profile::ThemeChoice::from_index(index));
+                })
+                .build(k),
+        )
         .child(
             Switch::new(s.settings.adblock_enabled)
                 .label("Block ads and trackers")

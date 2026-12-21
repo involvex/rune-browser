@@ -32,10 +32,11 @@
 - Create the WebView2 environment on the UI thread before `rune::run`. Controllers are created from `poll` once each tab `NativeView` is in a window.
 - `adblock-rust` defaults to the `single-thread` feature (`Rc`); this workspace disables that so the engine can live behind `Arc<RwLock<_>>`.
 - The local ad-block crate is `rune-adblock` because the crates.io package is also named `adblock`.
+- Desktop calls `App::titlebar` before `run`. Without it Windows keeps the accent caption above the in-app strip. `Cx::set_titlebar` only restyles a window that already has one, and hot reload does not apply it.
 
 ## Current work
 
-- Light desktop browser: tabs, WebView2 HTML5/MSE video + fullscreen, starter ad blocking, persisted settings/session, history, bookmarks, and a filter-list manager.
+- Light desktop browser: tabs, WebView2 HTML5/MSE video + fullscreen, starter ad blocking, persisted settings/session, history, bookmarks, filter lists, and a System/Light/Dark theme.
 
 ## Skills
 
@@ -50,3 +51,4 @@
 - WebView2 runtime is the Windows page engine; HTML5 `<video>`, MSE, and element fullscreen go through that control.
 - The desktop profile lives in `profile.json` under the Rune app-state dir (`%LOCALAPPDATA%\rune-browser` on Windows). Headless `State::default()` stays in-memory unless `enable_persistence` is called.
 - Filter lists cache under `%LOCALAPPDATA%\rune-browser\adblock`. Desktop calls `enable_filter_lists`; headless tests do not download lists.
+- Theme is `system`, `light`, or `dark` on `settings.theme` in `profile.json`. `system` follows the OS; missing values stay `system`.

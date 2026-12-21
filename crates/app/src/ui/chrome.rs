@@ -1,8 +1,9 @@
-use rune::{El, Spring, TextStyle, el, row, spacer, text};
+use rune::{El, Icon, Spring, TextStyle, el, icon, row, text};
 use rune_kit::shell::{TabItem, TabOrientation, TabStrip};
 use rune_kit::{Badge, IconButton, IconButtonVariant, Kit, Progress, TextInput, glyphs};
 
 use crate::State;
+use crate::ui::icons;
 use crate::ui::{RADIUS, TABSTRIP_H, TITLEBAR_H, TOOLBAR_H};
 
 const FONT_UI: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
@@ -17,15 +18,24 @@ pub fn titlebar_h() -> f32 {
     }
 }
 
-pub fn titlebar(k: &Kit, title: &str) -> El {
+pub fn titlebar(k: &Kit, title: &str, caption_leading: f32, caption_trailing: f32) -> El {
     row()
         .key("titlebar")
         .w_full()
         .h(titlebar_h())
-        .px(12.0)
+        .pl(caption_leading + 12.0)
+        .pr(caption_trailing + 4.0)
+        .gap(8.0)
         .center_y()
         .fill(k.c.bg_deep)
-        .child(text(title).font(FONT_UI).color(k.c.text_muted))
+        .window_drag()
+        .child(
+            icon(&icons::MARK, 14.0)
+                .color(k.c.text_base)
+                .key("brand-mark"),
+        )
+        .child(text(title).font(FONT_UI).color(k.c.text_base))
+        .child(el().grow(1.0))
 }
 
 pub fn tab_strip(s: &State, k: &Kit, viewport: Option<f32>) -> El {
@@ -87,13 +97,14 @@ pub fn toolbar(s: &State, k: &Kit) -> El {
     let reload_icon = if loading {
         &glyphs::CLOSE
     } else {
-        &glyphs::SEARCH
+        &icons::RELOAD
     };
+    let address_text = address.map(|edit| edit.text.as_str()).unwrap_or("");
     let address_el = if let Some(edit) = address {
         TextInput::new(edit)
             .placeholder("Search or enter address")
             .width(None)
-            .leading_icon(&glyphs::LOCK)
+            .leading_icon(address_glyph(address_text))
             .on_edit_opt(|s: &mut State| s.active_tab_mut().map(|t| &mut t.address))
             .on_submit(|s: &mut State, _| s.go())
             .build(k)
@@ -103,57 +114,93 @@ pub fn toolbar(s: &State, k: &Kit) -> El {
         el().grow(1.0).key("address-bar")
     };
 
-    let shield = row()
-        .gap(4.0)
+    let mut shield = row().gap(2.0).center_y().child(
+        IconButton::new(&icons::SHIELD)
+            .variant(IconButtonVariant::Ghost)
+            .label("Ad blocking")
+            .help("Ad blocking")
+            .pressed(s.shield_open)
+            .on_press(|s: &mut State| s.toggle_shield())
+            .build(k)
+            .key("shield-button"),
+    );
+    if blocked > 0 {
+        shield = shield.child(Badge::new(blocked.to_string()).build(k).key("shield-count"));
+    }
+
+    let nav = row()
+        .gap(2.0)
         .center_y()
+        .child(nav_button(
+            k,
+            &glyphs::CHEVRON_LEFT,
+            "Back",
+            "nav-back",
+            !can_back,
+            |s| s.go_back(),
+        ))
+        .child(nav_button(
+            k,
+            &glyphs::CHEVRON_RIGHT,
+            "Forward",
+            "nav-forward",
+            !can_forward,
+            |s| s.go_forward(),
+        ))
+        .child(nav_button(
+            k,
+            reload_icon,
+            if loading { "Stop" } else { "Reload" },
+            "nav-reload",
+            false,
+            |s| s.reload_or_stop(),
+        ));
+
+    let library = row()
+        .gap(2.0)
+        .center_y()
+        .child(shield)
         .child(
-            IconButton::new(&glyphs::LOCK)
+            IconButton::new(&glyphs::CLOCK)
                 .variant(IconButtonVariant::Ghost)
-                .label("Ad blocking")
-                .help("Ad blocking")
-                .pressed(s.shield_open)
-                .on_press(|s: &mut State| s.toggle_shield())
+                .label("History")
+                .help("History")
+                .pressed(s.pane == crate::SidebarPane::History)
+                .on_press(|s: &mut State| s.toggle_pane(crate::SidebarPane::History))
                 .build(k)
-                .key("shield-button"),
+                .key("history-button"),
         )
-        .child(Badge::new(blocked.to_string()).build(k).key("shield-count"));
+        .child(
+            IconButton::new(&icons::RIBBON)
+                .variant(IconButtonVariant::Ghost)
+                .label("Bookmarks")
+                .help("Bookmarks")
+                .pressed(s.pane == crate::SidebarPane::Bookmarks)
+                .on_press(|s: &mut State| s.toggle_pane(crate::SidebarPane::Bookmarks))
+                .build(k)
+                .key("bookmarks-button"),
+        )
+        .child(
+            IconButton::new(&icons::GEAR)
+                .variant(IconButtonVariant::Ghost)
+                .label("Settings")
+                .help("Settings")
+                .pressed(s.pane == crate::SidebarPane::Settings)
+                .on_press(|s: &mut State| s.toggle_pane(crate::SidebarPane::Settings))
+                .build(k)
+                .key("settings-button"),
+        );
 
     row()
         .key("toolbar")
         .w_full()
         .h(TOOLBAR_H)
-        .px(10.0)
-        .gap(6.0)
+        .px(8.0)
+        .gap(8.0)
         .center_y()
         .fill(k.c.bg_deep)
-        .child(
-            IconButton::new(&glyphs::CHEVRON_LEFT)
-                .variant(IconButtonVariant::Ghost)
-                .label("Back")
-                .disabled(!can_back)
-                .on_press(|s: &mut State| s.go_back())
-                .build(k)
-                .key("nav-back"),
-        )
-        .child(
-            IconButton::new(&glyphs::CHEVRON_RIGHT)
-                .variant(IconButtonVariant::Ghost)
-                .label("Forward")
-                .disabled(!can_forward)
-                .on_press(|s: &mut State| s.go_forward())
-                .build(k)
-                .key("nav-forward"),
-        )
-        .child(
-            IconButton::new(reload_icon)
-                .variant(IconButtonVariant::Ghost)
-                .label(if loading { "Stop" } else { "Reload" })
-                .on_press(|s: &mut State| s.reload_or_stop())
-                .build(k)
-                .key("nav-reload"),
-        )
+        .child(nav)
         .child(address_el)
-        .child(shield)
         .child(
             IconButton::new(if bookmarked {
                 &glyphs::STAR_FILLED
@@ -174,35 +221,40 @@ pub fn toolbar(s: &State, k: &Kit) -> El {
             .key("bookmark-button"),
         )
         .child(
-            IconButton::new(&glyphs::CLOCK)
-                .variant(IconButtonVariant::Ghost)
-                .label("History")
-                .help("History")
-                .pressed(s.pane == crate::SidebarPane::History)
-                .on_press(|s: &mut State| s.toggle_pane(crate::SidebarPane::History))
-                .build(k)
-                .key("history-button"),
+            el().w(1.0)
+                .h(18.0)
+                .fill(k.c.border_muted)
+                .key("toolbar-divider"),
         )
-        .child(
-            IconButton::new(&glyphs::STAR)
-                .variant(IconButtonVariant::Ghost)
-                .label("Bookmarks")
-                .help("Bookmarks")
-                .pressed(s.pane == crate::SidebarPane::Bookmarks)
-                .on_press(|s: &mut State| s.toggle_pane(crate::SidebarPane::Bookmarks))
-                .build(k)
-                .key("bookmarks-button"),
-        )
-        .child(
-            IconButton::new(&glyphs::INFO)
-                .variant(IconButtonVariant::Ghost)
-                .label("Settings")
-                .pressed(s.pane == crate::SidebarPane::Settings)
-                .on_press(|s: &mut State| s.toggle_pane(crate::SidebarPane::Settings))
-                .build(k)
-                .key("settings-button"),
-        )
-        .child(spacer().w(0.0))
+        .child(library)
+}
+
+fn address_glyph(address: &str) -> &'static Icon {
+    let trimmed = address.trim();
+    if trimmed.starts_with("https://") {
+        &glyphs::LOCK
+    } else if trimmed.starts_with("http://") {
+        &glyphs::WARNING
+    } else {
+        &glyphs::SEARCH
+    }
+}
+
+fn nav_button(
+    k: &Kit,
+    glyph: &'static Icon,
+    label: &'static str,
+    key: &'static str,
+    disabled: bool,
+    press: impl Fn(&mut State) + Clone + 'static,
+) -> El {
+    IconButton::new(glyph)
+        .variant(IconButtonVariant::Ghost)
+        .label(label)
+        .disabled(disabled)
+        .on_press(press)
+        .build(k)
+        .key(key)
 }
 
 pub fn progress_hairline(s: &State, k: &Kit) -> El {

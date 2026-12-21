@@ -1,4 +1,5 @@
 pub mod chrome;
+pub mod icons;
 pub mod library;
 pub mod new_tab;
 pub mod settings;
