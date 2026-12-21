@@ -4,12 +4,16 @@
 
 - `rune dev` — desktop hot reload / watch-and-restart
 - `rune check` — verify pins and `cargo check`
+- `cargo test -p rune-adblock` — ad-block unit tests (`-p adblock` is ambiguous with the crates.io engine)
+- `cargo test -p engine` — mock engine tests
 - `cargo test -p app` — headless shell tests
 
 ## Layout
 
-- `crates/app` — shared UI (`view.rs` is hot-patchable)
-- `crates/desktop` — thin native binary
+- `crates/app` — shared UI (`view.rs` and `src/ui/**/*.rs` are hot-patchable)
+- `crates/desktop` — thin native binary; injects WebView2 + ad blocker
+- `crates/engine` — `BrowserEngine` trait, `MockEngine`, Windows WebView2 backend
+- `crates/adblock` — package `rune-adblock`, lib name `adblock`; wraps `adblock-rust`
 - `.agents/skills` — project agent skills
 
 ## Conventions
@@ -17,6 +21,7 @@
 - Keep `rune`, `rune-kit`, and `rune-theme-opencode` on one URL + rev.
 - Prefer `rune_theme_opencode::kit` semantic colors over raw hex.
 - Pad with `Cx::safe_area()` and `Cx::keyboard_inset()`.
+- Keep `crates/app`, `crates/desktop`, and `crates/adblock` `#![forbid(unsafe_code)]`. COM stays in `crates/engine`.
 
 ## Gotchas
 
@@ -24,10 +29,13 @@
 - Do not run `adb install` / `am start` from agents; print the commands instead.
 - Prefer shared `CARGO_TARGET_DIR`; avoid `[build] target-dir` in `.cargo/config.toml`.
 - Project skill `rune-ui` is the native UI skill; it is not the personal OpenCode ui-outline skill.
+- Create the WebView2 environment on the UI thread before `rune::run`. Controllers are created from `poll` once each tab `NativeView` is in a window.
+- `adblock-rust` defaults to the `single-thread` feature (`Rc`); this workspace disables that so the engine can live behind `Arc<RwLock<_>>`.
+- The local ad-block crate is `rune-adblock` because the crates.io package is also named `adblock`.
 
 ## Current work
 
-- Fresh scaffold from create-rune-app.
+- Light desktop browser: tabs, WebView2 HTML5/MSE video + fullscreen, starter ad blocking.
 
 ## Skills
 
@@ -38,3 +46,5 @@
 ## Learned preferences
 
 ## Learned workspace facts
+
+- WebView2 runtime is the Windows page engine; HTML5 `<video>`, MSE, and element fullscreen go through that control.

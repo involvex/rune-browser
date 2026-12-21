@@ -1,0 +1,228 @@
+use rune::{El, Spring, TextStyle, el, row, spacer, text};
+use rune_kit::shell::{TabItem, TabOrientation, TabStrip};
+use rune_kit::{glyphs, Badge, IconButton, IconButtonVariant, Kit, Progress, TextInput};
+
+use crate::ui::{RADIUS, TABSTRIP_H, TITLEBAR_H, TOOLBAR_H};
+use crate::State;
+
+const FONT_UI: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
+const FONT_MD: TextStyle = TextStyle::new(13.0, 600.0).lh(18.0);
+const SPRING: Spring = Spring::new(0.28, 0.0);
+
+pub fn titlebar_h() -> f32 {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        TITLEBAR_H
+    } else {
+        0.0
+    }
+}
+
+pub fn titlebar(k: &Kit, title: &str) -> El {
+    row()
+        .key("titlebar")
+        .w_full()
+        .h(titlebar_h())
+        .px(12.0)
+        .center_y()
+        .fill(k.c.bg_deep)
+        .child(text(title).font(FONT_UI).color(k.c.text_muted))
+}
+
+pub fn tab_strip(s: &State, k: &Kit, viewport: Option<f32>) -> El {
+    let active = s.active_tab().map(|t| t.id.to_string());
+    let tabs = s.tabs.iter().map(|tab| {
+        let title = if tab.title.is_empty() {
+            "New tab".to_string()
+        } else {
+            tab.title.clone()
+        };
+        TabItem::<State>::new(tab.id.to_string(), title)
+    });
+    let plus = IconButton::new(&glyphs::PLUS)
+        .variant(IconButtonVariant::Ghost)
+        .label("New tab")
+        .help("New tab")
+        .on_press(|s: &mut State| s.open_tab(None))
+        .build(k)
+        .key("new-tab");
+    let mut strip = TabStrip::<State>::new("tabs", TabOrientation::Horizontal)
+        .tabs(tabs)
+        .row_height(TABSTRIP_H)
+        .fill(k.c.bg_deep)
+        .trailing_action(plus)
+        .on_select(|s: &mut State, id, _| {
+            if let Ok(id) = id.parse::<u64>() {
+                s.select_tab(id);
+            }
+        })
+        .on_close(|s: &mut State, id, _| {
+            if let Ok(id) = id.parse::<u64>() {
+                s.close_tab(id);
+            }
+        });
+    if let Some(id) = active.as_deref() {
+        strip = strip.active(Some(id));
+    }
+    if let Some(width) = viewport {
+        strip = strip.viewport_width(Some(width));
+    }
+    el()
+        .key("tab-strip")
+        .w_full()
+        .h(TABSTRIP_H)
+        .fill(k.c.bg_deep)
+        .child(strip.build(k))
+}
+
+pub fn toolbar(s: &State, k: &Kit) -> El {
+    let tab = s.active_tab();
+    let can_back = tab.map(|t| t.can_back).unwrap_or(false);
+    let can_forward = tab.map(|t| t.can_forward).unwrap_or(false);
+    let loading = tab.map(|t| t.loading).unwrap_or(false);
+    let blocked = tab.map(|t| t.blocked_count).unwrap_or(0);
+    let address = tab.map(|t| &t.address);
+    let reload_icon = if loading {
+        &glyphs::CLOSE
+    } else {
+        &glyphs::SEARCH
+    };
+    let address_el = if let Some(edit) = address {
+        TextInput::new(edit)
+            .placeholder("Search or enter address")
+            .width(None)
+            .leading_icon(&glyphs::LOCK)
+            .on_edit_opt(|s: &mut State| s.active_tab_mut().map(|t| &mut t.address))
+            .on_submit(|s: &mut State, _| s.go())
+            .build(k)
+            .key("address-bar")
+            .grow(1.0)
+    } else {
+        el().grow(1.0).key("address-bar")
+    };
+
+    let shield = row()
+        .gap(4.0)
+        .center_y()
+        .child(
+            IconButton::new(&glyphs::LOCK)
+                .variant(IconButtonVariant::Ghost)
+                .label("Ad blocking")
+                .help("Ad blocking")
+                .pressed(s.shield_open)
+                .on_press(|s: &mut State| s.toggle_shield())
+                .build(k)
+                .key("shield-button"),
+        )
+        .child(
+            Badge::new(blocked.to_string())
+                .build(k)
+                .key("shield-count"),
+        );
+
+    row()
+        .key("toolbar")
+        .w_full()
+        .h(TOOLBAR_H)
+        .px(10.0)
+        .gap(6.0)
+        .center_y()
+        .fill(k.c.bg_deep)
+        .child(
+            IconButton::new(&glyphs::CHEVRON_LEFT)
+                .variant(IconButtonVariant::Ghost)
+                .label("Back")
+                .disabled(!can_back)
+                .on_press(|s: &mut State| s.go_back())
+                .build(k)
+                .key("nav-back"),
+        )
+        .child(
+            IconButton::new(&glyphs::CHEVRON_RIGHT)
+                .variant(IconButtonVariant::Ghost)
+                .label("Forward")
+                .disabled(!can_forward)
+                .on_press(|s: &mut State| s.go_forward())
+                .build(k)
+                .key("nav-forward"),
+        )
+        .child(
+            IconButton::new(reload_icon)
+                .variant(IconButtonVariant::Ghost)
+                .label(if loading { "Stop" } else { "Reload" })
+                .on_press(|s: &mut State| s.reload_or_stop())
+                .build(k)
+                .key("nav-reload"),
+        )
+        .child(address_el)
+        .child(shield)
+        .child(
+            IconButton::new(&glyphs::INFO)
+                .variant(IconButtonVariant::Ghost)
+                .label("Settings")
+                .on_press(|s: &mut State| s.pane = crate::SidebarPane::Settings)
+                .build(k)
+                .key("settings-button"),
+        )
+        .child(spacer().w(0.0))
+}
+
+pub fn progress_hairline(s: &State, k: &Kit) -> El {
+    let loading = s.active_tab().map(|t| t.loading).unwrap_or(false);
+    let progress = s.active_tab().map(|t| t.progress).unwrap_or(0.0);
+    if !loading {
+        return el().w_full().h(1.0).fill(k.c.border_muted).key("progress");
+    }
+    Progress::new(Some(progress))
+        .height(2.0)
+        .build(k)
+        .key("progress")
+        .w_full()
+}
+
+pub fn error_banner(message: &str, k: &Kit) -> El {
+    row()
+        .key("engine-error")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .fill(k.c.layer_01)
+        .child(text(message).font(FONT_MD).color(k.c.text_base))
+}
+
+pub fn content(s: &State, k: &Kit) -> El {
+    match s.pane {
+        crate::SidebarPane::Settings => crate::ui::settings::pane(s, k),
+        crate::SidebarPane::History => placeholder(k, "History", "Browsing history will land here."),
+        crate::SidebarPane::Bookmarks => {
+            placeholder(k, "Bookmarks", "Saved pages will land here.")
+        }
+        crate::SidebarPane::None => {
+            if s.active_tab().map(|t| t.is_new_tab).unwrap_or(true) {
+                crate::ui::new_tab::page(s, k)
+            } else if let Some(tab) = s.active_tab() {
+                el()
+                    .key("webview")
+                    .w_full()
+                    .h_full()
+                    .grow(1.0)
+                    .radius(RADIUS)
+                    .native_view(&tab.view)
+                    .motion(SPRING)
+            } else {
+                crate::ui::new_tab::page(s, k)
+            }
+        }
+    }
+}
+
+fn placeholder(k: &Kit, title: &str, copy: &str) -> El {
+    rune::col()
+        .key("placeholder")
+        .w_full()
+        .h_full()
+        .padding(24.0)
+        .gap(8.0)
+        .fill(k.c.layer_01)
+        .child(text(title).font(FONT_MD).color(k.c.text_base))
+        .child(text(copy).font(FONT_UI).color(k.c.text_muted))
+}

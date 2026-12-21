@@ -1,6 +1,6 @@
 # rune-browser
 
-A Rune app scaffolded by `create-rune-app` (desktop) using `rune-kit` and the OpenCode theme.
+A light Rune desktop browser with tabbed WebView2 pages, HTML5 video, and ad blocking.
 
 ## Develop (desktop)
 
@@ -8,12 +8,13 @@ A Rune app scaffolded by `create-rune-app` (desktop) using `rune-kit` and the Op
 rune dev
 ```
 
-Edit `crates/app/src/view.rs` for live updates. Struct/state or signature changes rebuild and relaunch.
+Edit `crates/app/src/view.rs` and `crates/app/src/ui/` for live updates. Struct/state or signature changes rebuild and relaunch.
 
 ## Verify
 
 ```sh
 rune check
+cargo test -p rune-adblock
 cargo test -p app
 ```
 

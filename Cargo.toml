@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/app",
     "crates/desktop",
+    "crates/adblock",
+    "crates/engine",
 ]
 
 [workspace.package]
@@ -13,6 +15,8 @@ license = "MIT"
 rune = { git = "https://github.com/anomalyco/rune", rev = "668869001c7c4e04ee1619a4f585638ed8a660ee" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "668869001c7c4e04ee1619a4f585638ed8a660ee" }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "668869001c7c4e04ee1619a4f585638ed8a660ee" }
+adblock-engine = { package = "adblock", version = "0.13.11", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [profile.rune-hot]
 inherits = "dev"

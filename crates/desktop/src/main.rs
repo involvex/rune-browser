@@ -1,6 +1,18 @@
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 fn main() {
-    // Package is `app`; the lib stem is `rune_browser` for Android `dev.rune.lib_name`.
-    rune::run(rune_browser::desktop_spec());
+    let adblocker = Arc::new(adblock::AdBlocker::with_starter());
+    let cache = adblock::default_cache_dir();
+    let cached = adblock::load_cached_lists(&cache);
+    if !cached.is_empty() {
+        adblocker.replace_lists(cached);
+    }
+    adblock::spawn_list_refresh((*adblocker).clone(), cache);
+
+    let (engine, engine_error) = engine::platform_engine(adblocker.clone());
+    rune_browser::desktop_spec()
+        .with_init(move || rune_browser::State::with_engine(engine, adblocker, engine_error))
+        .run();
 }

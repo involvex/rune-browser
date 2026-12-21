@@ -13,6 +13,8 @@ crate-type = ["rlib"]
 hot = ["rune/hot"]
 
 [dependencies]
+adblock = { package = "rune-adblock", path = "../adblock" }
+engine = { path = "../engine" }
 rune = { workspace = true }
 rune-kit = { workspace = true }
 rune-theme-opencode = { workspace = true }
