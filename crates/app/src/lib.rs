@@ -1067,8 +1067,10 @@ mod tests {
         let mut shown = runtime();
         shown.frame(0.0);
         assert!(shown.find("toolbar").is_some());
-        let mut state = State::default();
-        state.fullscreen = true;
+        let state = State {
+            fullscreen: true,
+            ..State::default()
+        };
         let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("toolbar").is_none());
