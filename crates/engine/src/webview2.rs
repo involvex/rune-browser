@@ -13,13 +13,13 @@ use adblock::AdBlocker;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{NativeView, Waker};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-    ICoreWebView2Environment, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
@@ -30,7 +30,7 @@ use webview2_com::{
     WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::System::Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IStream};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
@@ -73,7 +73,10 @@ pub struct WebView2Engine {
     tabs: HashMap<TabId, LiveTab>,
     focused: Option<TabId>,
     shared: Rc<Shared>,
-    pending_create: Vec<(TabId, mpsc::Receiver<Result<ICoreWebView2Controller, String>>)>,
+    pending_create: Vec<(
+        TabId,
+        mpsc::Receiver<Result<ICoreWebView2Controller, String>>,
+    )>,
 }
 
 impl WebView2Engine {
@@ -111,16 +114,22 @@ impl WebView2Engine {
         }
         let (tx, rx) = mpsc::channel();
         let wake = Rc::clone(&self.shared);
-        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |error_code, controller| {
-            let result = (|| {
-                error_code?;
-                controller.ok_or_else(|| windows::core::Error::from_hresult(windows::core::HRESULT(0x8000_4005u32 as i32)))
-            })()
-            .map_err(|e| e.to_string());
-            let _ = tx.send(result);
-            wake.wake();
-            Ok(())
-        }));
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |error_code, controller| {
+                let result = (|| {
+                    error_code?;
+                    controller.ok_or_else(|| {
+                        windows::core::Error::from_hresult(windows::core::HRESULT(
+                            0x8000_4005u32 as i32,
+                        ))
+                    })
+                })()
+                .map_err(|e| e.to_string());
+                let _ = tx.send(result);
+                wake.wake();
+                Ok(())
+            },
+        ));
         let started = unsafe { self.env.CreateCoreWebView2Controller(hwnd, &handler) };
         if let Err(err) = started {
             if let Some(live) = self.tabs.get_mut(&tab) {
@@ -168,7 +177,11 @@ impl WebView2Engine {
         self.pending_create = still;
     }
 
-    fn bind_controller(&mut self, tab: TabId, controller: ICoreWebView2Controller) -> Result<(), String> {
+    fn bind_controller(
+        &mut self,
+        tab: TabId,
+        controller: ICoreWebView2Controller,
+    ) -> Result<(), String> {
         let webview = unsafe { controller.CoreWebView2() }.map_err(|e| e.to_string())?;
         unsafe {
             if let Ok(settings) = webview.Settings() {
@@ -228,7 +241,10 @@ impl WebView2Engine {
                         });
                         nav_shared.page_url.borrow_mut().insert(tab.0, url.clone());
                         nav_shared.push(EngineEvent::LoadingChanged { tab, loading: true });
-                        nav_shared.push(EngineEvent::ProgressChanged { tab, progress: 0.15 });
+                        nav_shared.push(EngineEvent::ProgressChanged {
+                            tab,
+                            progress: 0.15,
+                        });
                         if !url.is_empty() {
                             if let Some(webview) = sender.as_ref() {
                                 inject_cosmetic_on_create(
@@ -250,19 +266,27 @@ impl WebView2Engine {
             webview
                 .add_NavigationCompleted(
                     &NavigationCompletedEventHandler::create(Box::new(move |sender, _args| {
-                        done_shared.push(EngineEvent::LoadingChanged { tab, loading: false });
+                        done_shared.push(EngineEvent::LoadingChanged {
+                            tab,
+                            loading: false,
+                        });
                         done_shared.push(EngineEvent::ProgressChanged { tab, progress: 1.0 });
                         if let Some(webview) = sender {
                             emit_history(tab, &webview, &done_shared);
                             let url = source_of(&webview);
                             if !url.is_empty() {
                                 done_shared.page_url.borrow_mut().insert(tab.0, url.clone());
-                                done_shared.push(EngineEvent::UrlChanged { tab, url: url.clone() });
+                                done_shared.push(EngineEvent::UrlChanged {
+                                    tab,
+                                    url: url.clone(),
+                                });
                                 let script = done_shared.adblocker.borrow().cosmetic_script(&url);
                                 if !script.is_empty() {
                                     let _ = webview.ExecuteScript(
                                         &HSTRING::from(script),
-                                        &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+                                        &ExecuteScriptCompletedHandler::create(Box::new(|_, _| {
+                                            Ok(())
+                                        })),
                                     );
                                 }
                             }
@@ -344,17 +368,19 @@ impl WebView2Engine {
             let fs_shared = Rc::clone(&shared);
             webview
                 .add_ContainsFullScreenElementChanged(
-                    &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
-                        let mut active = BOOL(0);
-                        if let Some(webview) = sender {
-                            let _ = webview.ContainsFullScreenElement(&mut active);
-                        }
-                        fs_shared.push(EngineEvent::FullscreenChanged {
-                            tab,
-                            active: active.as_bool(),
-                        });
-                        Ok(())
-                    })),
+                    &ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                        move |sender, _| {
+                            let mut active = BOOL(0);
+                            if let Some(webview) = sender {
+                                let _ = webview.ContainsFullScreenElement(&mut active);
+                            }
+                            fs_shared.push(EngineEvent::FullscreenChanged {
+                                tab,
+                                active: active.as_bool(),
+                            });
+                            Ok(())
+                        },
+                    )),
                     &mut token,
                 )
                 .map_err(|e| e.to_string())?;
@@ -472,7 +498,9 @@ impl BrowserEngine for WebView2Engine {
         let pending: Vec<TabId> = self
             .tabs
             .iter()
-            .filter(|(_, live)| live.controller.is_none() && !live.creating && live.view.in_window())
+            .filter(|(_, live)| {
+                live.controller.is_none() && !live.creating && live.view.in_window()
+            })
             .map(|(id, _)| *id)
             .collect();
         for tab in pending {
@@ -509,14 +537,20 @@ fn create_environment() -> Result<ICoreWebView2Environment, String> {
             PCWSTR::null(),
             &folder,
             None,
-            &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |error_code, environment| {
-                let result = (|| {
-                    error_code?;
-                    environment.ok_or_else(|| windows::core::Error::from_hresult(windows::core::HRESULT(0x8000_4005u32 as i32)))
-                })();
-                let _ = tx.send(result);
-                Ok(())
-            })),
+            &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
+                move |error_code, environment| {
+                    let result = (|| {
+                        error_code?;
+                        environment.ok_or_else(|| {
+                            windows::core::Error::from_hresult(windows::core::HRESULT(
+                                0x8000_4005u32 as i32,
+                            ))
+                        })
+                    })();
+                    let _ = tx.send(result);
+                    Ok(())
+                },
+            )),
         )
         .map_err(|e| e.to_string())?;
     }
@@ -652,12 +686,13 @@ fn inject_cosmetic_on_create(tab: TabId, webview: &ICoreWebView2, url: &str, sha
         return;
     }
     let shared_done = Rc::clone(&shared);
-    let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |error, id| {
-        if error.is_ok() && !id.is_empty() {
-            shared_done.cosmetic_ids.borrow_mut().insert(tab.0, id);
-        }
-        Ok(())
-    }));
+    let handler =
+        AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |error, id| {
+            if error.is_ok() && !id.is_empty() {
+                shared_done.cosmetic_ids.borrow_mut().insert(tab.0, id);
+            }
+            Ok(())
+        }));
     unsafe {
         let _ = webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &handler);
     }

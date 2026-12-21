@@ -35,7 +35,7 @@
 
 ## Current work
 
-- Light desktop browser: tabs, WebView2 HTML5/MSE video + fullscreen, starter ad blocking, persisted settings/session, history, and bookmarks.
+- Light desktop browser: tabs, WebView2 HTML5/MSE video + fullscreen, starter ad blocking, persisted settings/session, history, bookmarks, and a filter-list manager.
 
 ## Skills
 
@@ -49,3 +49,4 @@
 
 - WebView2 runtime is the Windows page engine; HTML5 `<video>`, MSE, and element fullscreen go through that control.
 - The desktop profile lives in `profile.json` under the Rune app-state dir (`%LOCALAPPDATA%\rune-browser` on Windows). Headless `State::default()` stays in-memory unless `enable_persistence` is called.
+- Filter lists cache under `%LOCALAPPDATA%\rune-browser\adblock`. Desktop calls `enable_filter_lists`; headless tests do not download lists.

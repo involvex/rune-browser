@@ -1,4 +1,4 @@
-//! Disk-backed browser profile: settings, open tabs, history, and bookmarks.
+//! Disk-backed browser profile: settings, open tabs, history, bookmarks, and filter lists.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ pub struct Profile {
     pub history: Vec<HistoryEntry>,
     #[serde(default)]
     pub bookmarks: Vec<Bookmark>,
+    #[serde(default)]
+    pub filter_lists: Vec<StoredFilterList>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +79,83 @@ pub struct Bookmark {
     pub created_at_ms: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredFilterList {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub builtin: bool,
+}
+
+impl StoredFilterList {
+    pub fn builtin(id: &str, title: &str, url: &str) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            url: url.into(),
+            enabled: true,
+            builtin: true,
+        }
+    }
+}
+
+pub fn default_filter_lists() -> Vec<StoredFilterList> {
+    vec![
+        StoredFilterList::builtin(adblock::EASYLIST_ID, "EasyList", adblock::EASYLIST_URL),
+        StoredFilterList::builtin(
+            adblock::EASYPRIVACY_ID,
+            "EasyPrivacy",
+            adblock::EASYPRIVACY_URL,
+        ),
+    ]
+}
+
+/// Keep built-in lists present and drop duplicate custom URLs.
+pub fn normalize_filter_lists(lists: Vec<StoredFilterList>) -> Vec<StoredFilterList> {
+    let mut out = default_filter_lists();
+    for builtin in &mut out {
+        if let Some(saved) = lists.iter().find(|item| item.id == builtin.id) {
+            builtin.enabled = saved.enabled;
+        }
+    }
+    for item in lists {
+        if item.builtin || out.iter().any(|existing| existing.id == item.id) {
+            continue;
+        }
+        if !adblock::is_http_list_url(&item.url) {
+            continue;
+        }
+        if out
+            .iter()
+            .any(|existing| existing.url.eq_ignore_ascii_case(item.url.trim()))
+        {
+            continue;
+        }
+        if out.iter().filter(|existing| !existing.builtin).count() >= adblock::MAX_CUSTOM_LISTS {
+            break;
+        }
+        out.push(StoredFilterList {
+            id: if item.id.trim().is_empty() {
+                adblock::custom_list_id(&item.url)
+            } else {
+                item.id
+            },
+            title: if item.title.trim().is_empty() {
+                adblock::host_of(&item.url)
+            } else {
+                item.title
+            },
+            url: item.url.trim().to_string(),
+            enabled: item.enabled,
+            builtin: false,
+        });
+    }
+    out
+}
+
 fn default_home() -> String {
     crate::DEFAULT_HOME.into()
 }
@@ -98,7 +177,10 @@ pub fn default_profile_dir() -> PathBuf {
         return PathBuf::from(local).join("rune-browser");
     }
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".local").join("state").join("rune-browser");
+        return PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join("rune-browser");
     }
     std::env::temp_dir().join("rune-browser")
 }
@@ -174,10 +256,7 @@ mod tests {
 
     #[test]
     fn profile_roundtrip() {
-        let dir = std::env::temp_dir().join(format!(
-            "rune-browser-profile-{}",
-            now_ms()
-        ));
+        let dir = std::env::temp_dir().join(format!("rune-browser-profile-{}", now_ms()));
         let profile = Profile {
             settings: StoredSettings {
                 homepage: "https://example.com".into(),
@@ -209,6 +288,7 @@ mod tests {
                 title: "Example".into(),
                 created_at_ms: 11,
             }],
+            filter_lists: default_filter_lists(),
         };
         save_profile(&dir, &profile).expect("save");
         let loaded = load_profile(&dir).expect("load");

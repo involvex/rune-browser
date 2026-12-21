@@ -1,8 +1,8 @@
 use rune::{El, ScrollSpec, TextStyle, col, row, text};
 use rune_kit::{Button, IconButton, IconButtonVariant, Kit, ListRow, TextInput, glyphs};
 
-use crate::profile::{format_visited, matches_query, now_ms};
 use crate::State;
+use crate::profile::{format_visited, matches_query, now_ms};
 
 const FONT_TITLE: TextStyle = TextStyle::new(18.0, 620.0).lh(24.0);
 const FONT_UI: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);

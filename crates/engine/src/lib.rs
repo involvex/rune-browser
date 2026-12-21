@@ -69,19 +69,43 @@ pub enum EngineCommand {
 /// Events the engine delivers back to the UI thread.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EngineEvent {
-    UrlChanged { tab: TabId, url: String },
-    TitleChanged { tab: TabId, title: String },
-    LoadingChanged { tab: TabId, loading: bool },
-    ProgressChanged { tab: TabId, progress: f32 },
+    UrlChanged {
+        tab: TabId,
+        url: String,
+    },
+    TitleChanged {
+        tab: TabId,
+        title: String,
+    },
+    LoadingChanged {
+        tab: TabId,
+        loading: bool,
+    },
+    ProgressChanged {
+        tab: TabId,
+        progress: f32,
+    },
     HistoryChanged {
         tab: TabId,
         can_back: bool,
         can_forward: bool,
     },
-    AdBlocked { tab: TabId, url: String, count: u32 },
-    NewTabRequested { url: String },
-    FullscreenChanged { tab: TabId, active: bool },
-    Error { tab: Option<TabId>, message: String },
+    AdBlocked {
+        tab: TabId,
+        url: String,
+        count: u32,
+    },
+    NewTabRequested {
+        url: String,
+    },
+    FullscreenChanged {
+        tab: TabId,
+        active: bool,
+    },
+    Error {
+        tab: Option<TabId>,
+        message: String,
+    },
 }
 
 /// Platform-agnostic browser backend.

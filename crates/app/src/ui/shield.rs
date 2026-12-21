@@ -1,4 +1,4 @@
-use rune::{col, text, El};
+use rune::{El, col, text};
 use rune_kit::{Kit, Link, Popover, Switch};
 
 use crate::State;

@@ -18,8 +18,11 @@ use adblock_engine::request::Request;
 /// Built-in EasyList-style rules used before any downloaded list is available.
 pub const STARTER_RULES: &str = include_str!("../rules/starter.txt");
 
-const EASYLIST_URL: &str = "https://easylist.to/easylist/easylist.txt";
-const EASYPRIVACY_URL: &str = "https://easylist.to/easylist/easyprivacy.txt";
+pub const EASYLIST_ID: &str = "easylist";
+pub const EASYPRIVACY_ID: &str = "easyprivacy";
+pub const EASYLIST_URL: &str = "https://easylist.to/easylist/easylist.txt";
+pub const EASYPRIVACY_URL: &str = "https://easylist.to/easylist/easyprivacy.txt";
+pub const MAX_CUSTOM_LISTS: usize = 24;
 
 /// Outcome of a network request check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +51,62 @@ impl FilterSource {
             text: text.into(),
         }
     }
+}
+
+/// A subscribed filter list that can be cached and compiled into [`AdBlocker`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterSubscription {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub enabled: bool,
+    pub builtin: bool,
+}
+
+impl FilterSubscription {
+    pub fn builtin(id: &str, title: &str, url: &str) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            url: url.into(),
+            enabled: true,
+            builtin: true,
+        }
+    }
+}
+
+/// Built-in EasyList and EasyPrivacy subscriptions.
+pub fn default_subscriptions() -> Vec<FilterSubscription> {
+    vec![
+        FilterSubscription::builtin(EASYLIST_ID, "EasyList", EASYLIST_URL),
+        FilterSubscription::builtin(EASYPRIVACY_ID, "EasyPrivacy", EASYPRIVACY_URL),
+    ]
+}
+
+/// True when `url` is an `http` or `https` filter-list address.
+pub fn is_http_list_url(url: &str) -> bool {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://"))
+        && url.len() > 8
+        && !url.contains(char::is_whitespace)
+}
+
+/// Stable cache id for a custom list URL.
+pub fn custom_list_id(url: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in url.trim().as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("custom-{hash:016x}")
+}
+
+/// Outcome of downloading subscribed lists into the cache directory.
+#[derive(Clone, Debug, Default)]
+pub struct RefreshReport {
+    pub lists: Vec<FilterSource>,
+    pub errors: Vec<(String, String)>,
 }
 
 struct Inner {
@@ -137,7 +196,11 @@ impl AdBlocker {
 
     pub fn set_paused_hosts(&self, hosts: impl IntoIterator<Item = String>) {
         if let Ok(mut g) = self.inner.write() {
-            g.paused_hosts = hosts.into_iter().map(|h| normalize_host(&h)).filter(|h| !h.is_empty()).collect();
+            g.paused_hosts = hosts
+                .into_iter()
+                .map(|h| normalize_host(&h))
+                .filter(|h| !h.is_empty())
+                .collect();
         }
     }
 
@@ -225,46 +288,78 @@ impl AdBlocker {
     }
 }
 
-/// Load cached EasyList / EasyPrivacy files from `dir`, if present.
-pub fn load_cached_lists(dir: &Path) -> Vec<FilterSource> {
+pub fn cache_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.txt"))
+}
+
+/// Last-modified time of a cached list, in milliseconds since Unix epoch.
+pub fn cache_updated_ms(dir: &Path, id: &str) -> Option<u64> {
+    let modified = fs::metadata(cache_path(dir, id)).ok()?.modified().ok()?;
+    modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
+
+/// Load cached files for enabled subscriptions from `dir`.
+pub fn load_cached_subscriptions(
+    dir: &Path,
+    subscriptions: &[FilterSubscription],
+) -> Vec<FilterSource> {
     let mut lists = Vec::new();
-    for (id, name) in [("easylist", "easylist.txt"), ("easyprivacy", "easyprivacy.txt")] {
-        let path = dir.join(name);
+    for sub in subscriptions.iter().filter(|s| s.enabled) {
+        let path = cache_path(dir, &sub.id);
         if let Ok(text) = fs::read_to_string(&path)
             && !text.trim().is_empty()
         {
-            lists.push(FilterSource::new(id, text));
+            lists.push(FilterSource::new(sub.id.clone(), text));
         }
     }
     lists
 }
 
-/// Download EasyList and EasyPrivacy into `dir`. Failures leave existing files.
-pub fn download_lists(dir: &Path) -> Result<Vec<FilterSource>, String> {
-    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut lists = Vec::new();
-    for (id, name, url) in [
-        ("easylist", "easylist.txt", EASYLIST_URL),
-        ("easyprivacy", "easyprivacy.txt", EASYPRIVACY_URL),
-    ] {
-        match fetch_text(url) {
+/// Load cached EasyList / EasyPrivacy files from `dir`, if present.
+pub fn load_cached_lists(dir: &Path) -> Vec<FilterSource> {
+    load_cached_subscriptions(dir, &default_subscriptions())
+}
+
+/// Download enabled subscriptions into `dir`. Failures keep any existing cache.
+pub fn download_subscriptions(dir: &Path, subscriptions: &[FilterSubscription]) -> RefreshReport {
+    let _ = fs::create_dir_all(dir);
+    let mut errors = Vec::new();
+    for sub in subscriptions.iter().filter(|s| s.enabled) {
+        if !is_http_list_url(&sub.url) {
+            errors.push((sub.id.clone(), "list URL must be http or https".into()));
+            continue;
+        }
+        match fetch_text(&sub.url) {
             Ok(text) if !text.trim().is_empty() => {
-                let path = dir.join(name);
-                let _ = fs::write(&path, &text);
-                lists.push(FilterSource::new(id, text));
-            }
-            Ok(_) => {}
-            Err(err) => {
-                if lists.is_empty() {
-                    return Err(err);
+                let path = cache_path(dir, &sub.id);
+                if let Err(err) = fs::write(&path, &text) {
+                    errors.push((sub.id.clone(), err.to_string()));
                 }
             }
+            Ok(_) => errors.push((sub.id.clone(), "downloaded list was empty".into())),
+            Err(err) => errors.push((sub.id.clone(), err)),
         }
     }
-    if lists.is_empty() {
-        Err("no filter lists downloaded".into())
+    RefreshReport {
+        lists: load_cached_subscriptions(dir, subscriptions),
+        errors,
+    }
+}
+
+/// Download EasyList and EasyPrivacy into `dir`. Failures leave existing files.
+pub fn download_lists(dir: &Path) -> Result<Vec<FilterSource>, String> {
+    let report = download_subscriptions(dir, &default_subscriptions());
+    if report.lists.is_empty() {
+        Err(report
+            .errors
+            .first()
+            .map(|(_, err)| err.clone())
+            .unwrap_or_else(|| "no filter lists downloaded".into()))
     } else {
-        Ok(lists)
+        Ok(report.lists)
     }
 }
 
@@ -273,8 +368,9 @@ pub fn spawn_list_refresh(blocker: AdBlocker, dir: PathBuf) {
     thread::Builder::new()
         .name("adblock-refresh".into())
         .spawn(move || {
-            if let Ok(lists) = download_lists(&dir) {
-                blocker.replace_lists(lists);
+            let report = download_subscriptions(&dir, &default_subscriptions());
+            if !report.lists.is_empty() {
+                blocker.replace_lists(report.lists);
             }
         })
         .ok();
@@ -334,7 +430,10 @@ pub fn map_resource_type(kind: &str) -> &'static str {
 pub fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let hostport = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let hostport = hostport.rsplit_once('@').map(|(_, h)| h).unwrap_or(hostport);
+    let hostport = hostport
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(hostport);
     let host = if let Some(stripped) = hostport.strip_prefix('[') {
         stripped.split(']').next().unwrap_or(stripped)
     } else {
@@ -441,7 +540,10 @@ mod tests {
         let blocker = AdBlocker::with_starter();
         let css = blocker.cosmetic_css("https://example.com/");
         assert!(css.contains("display:none!important"), "{css}");
-        assert!(css.contains("adsbygoogle") || css.contains("advertisement"), "{css}");
+        assert!(
+            css.contains("adsbygoogle") || css.contains("advertisement"),
+            "{css}"
+        );
     }
 
     #[test]
@@ -465,7 +567,75 @@ mod tests {
 
     #[test]
     fn host_of_strips_scheme_and_port() {
-        assert_eq!(host_of("https://WWW.Example.COM:443/path"), "www.example.com");
+        assert_eq!(
+            host_of("https://WWW.Example.COM:443/path"),
+            "www.example.com"
+        );
         assert_eq!(host_of("http://localhost:3000/"), "localhost");
+    }
+
+    #[test]
+    fn custom_list_url_and_id_are_stable() {
+        assert!(is_http_list_url("https://example.com/list.txt"));
+        assert!(is_http_list_url("http://filters.local/ads.txt"));
+        assert!(!is_http_list_url("file:///tmp/list.txt"));
+        assert!(!is_http_list_url("https://example.com/list .txt"));
+        assert_eq!(
+            custom_list_id("https://example.com/list.txt"),
+            custom_list_id("https://example.com/list.txt")
+        );
+        assert_ne!(
+            custom_list_id("https://example.com/a.txt"),
+            custom_list_id("https://example.com/b.txt")
+        );
+    }
+
+    #[test]
+    fn cached_custom_list_blocks_and_disabled_lists_are_skipped() {
+        let dir = std::env::temp_dir().join(format!(
+            "rune-adblock-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("cache dir");
+        let custom = FilterSubscription {
+            id: custom_list_id("https://filters.example/custom.txt"),
+            title: "Custom".into(),
+            url: "https://filters.example/custom.txt".into(),
+            enabled: true,
+            builtin: false,
+        };
+        fs::write(cache_path(&dir, &custom.id), "||ads.custom.test^\n").expect("write cache");
+        fs::write(cache_path(&dir, EASYLIST_ID), "||ads.easylist.test^\n").expect("write easylist");
+
+        let enabled = vec![
+            FilterSubscription::builtin(EASYLIST_ID, "EasyList", EASYLIST_URL),
+            custom.clone(),
+        ];
+        let loaded = load_cached_subscriptions(&dir, &enabled);
+        assert_eq!(loaded.len(), 2);
+
+        let blocker = AdBlocker::with_starter();
+        blocker.replace_lists(loaded);
+        assert!(
+            blocker
+                .check_request(
+                    "https://ads.custom.test/pixel",
+                    "https://news.example/",
+                    "image",
+                    "news.example",
+                )
+                .is_block()
+        );
+
+        let mut disabled = enabled;
+        disabled[0].enabled = false;
+        let loaded = load_cached_subscriptions(&dir, &disabled);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, custom.id);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -96,7 +96,10 @@ impl BrowserEngine for MockEngine {
                 }
                 self.push(EngineEvent::LoadingChanged { tab, loading: true });
                 self.push(EngineEvent::ProgressChanged { tab, progress: 0.4 });
-                self.push(EngineEvent::UrlChanged { tab, url: url.clone() });
+                self.push(EngineEvent::UrlChanged {
+                    tab,
+                    url: url.clone(),
+                });
                 self.push(EngineEvent::TitleChanged { tab, title });
                 let (can_back, can_forward) = {
                     let state = self.tab_mut(tab);
@@ -108,7 +111,10 @@ impl BrowserEngine for MockEngine {
                     can_forward,
                 });
                 self.push(EngineEvent::ProgressChanged { tab, progress: 1.0 });
-                self.push(EngineEvent::LoadingChanged { tab, loading: false });
+                self.push(EngineEvent::LoadingChanged {
+                    tab,
+                    loading: false,
+                });
 
                 if let Some(blocker) = &self.adblocker {
                     let probe = "https://securepubads.g.doubleclick.net/tag/js/gpt.js";
@@ -154,11 +160,17 @@ impl BrowserEngine for MockEngine {
             }
             EngineCommand::Reload { tab } => {
                 self.push(EngineEvent::LoadingChanged { tab, loading: true });
-                self.push(EngineEvent::LoadingChanged { tab, loading: false });
+                self.push(EngineEvent::LoadingChanged {
+                    tab,
+                    loading: false,
+                });
             }
             EngineCommand::Stop { tab } => {
                 self.tab_mut(tab).loading = false;
-                self.push(EngineEvent::LoadingChanged { tab, loading: false });
+                self.push(EngineEvent::LoadingChanged {
+                    tab,
+                    loading: false,
+                });
             }
             EngineCommand::CloseTab { tab } => {
                 self.tabs.remove(&tab);
@@ -208,6 +220,8 @@ mod tests {
         });
         let events = engine.drain_events();
         assert!(events.iter().any(|e| matches!(e, EngineEvent::UrlChanged { url, .. } if url == "https://example.com/watch")));
-        assert!(events.iter().any(|e| matches!(e, EngineEvent::TitleChanged { title, .. } if title == "example.com")));
+        assert!(events.iter().any(
+            |e| matches!(e, EngineEvent::TitleChanged { title, .. } if title == "example.com")
+        ));
     }
 }

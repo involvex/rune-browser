@@ -1,9 +1,9 @@
 use rune::{El, Spring, TextStyle, el, row, spacer, text};
 use rune_kit::shell::{TabItem, TabOrientation, TabStrip};
-use rune_kit::{glyphs, Badge, IconButton, IconButtonVariant, Kit, Progress, TextInput};
+use rune_kit::{Badge, IconButton, IconButtonVariant, Kit, Progress, TextInput, glyphs};
 
-use crate::ui::{RADIUS, TABSTRIP_H, TITLEBAR_H, TOOLBAR_H};
 use crate::State;
+use crate::ui::{RADIUS, TABSTRIP_H, TITLEBAR_H, TOOLBAR_H};
 
 const FONT_UI: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 const FONT_MD: TextStyle = TextStyle::new(13.0, 600.0).lh(18.0);
@@ -66,8 +66,7 @@ pub fn tab_strip(s: &State, k: &Kit, viewport: Option<f32>) -> El {
     if let Some(width) = viewport {
         strip = strip.viewport_width(Some(width));
     }
-    el()
-        .key("tab-strip")
+    el().key("tab-strip")
         .w_full()
         .h(TABSTRIP_H)
         .fill(k.c.bg_deep)
@@ -82,7 +81,9 @@ pub fn toolbar(s: &State, k: &Kit) -> El {
     let blocked = tab.map(|t| t.blocked_count).unwrap_or(0);
     let address = tab.map(|t| &t.address);
     let bookmarked = s.active_bookmarked();
-    let can_bookmark = s.active_tab().is_some_and(|t| crate::profile::is_recordable_url(&t.url));
+    let can_bookmark = s
+        .active_tab()
+        .is_some_and(|t| crate::profile::is_recordable_url(&t.url));
     let reload_icon = if loading {
         &glyphs::CLOSE
     } else {
@@ -115,11 +116,7 @@ pub fn toolbar(s: &State, k: &Kit) -> El {
                 .build(k)
                 .key("shield-button"),
         )
-        .child(
-            Badge::new(blocked.to_string())
-                .build(k)
-                .key("shield-count"),
-        );
+        .child(Badge::new(blocked.to_string()).build(k).key("shield-count"));
 
     row()
         .key("toolbar")
@@ -240,8 +237,7 @@ pub fn content(s: &State, k: &Kit) -> El {
             if s.active_tab().map(|t| t.is_new_tab).unwrap_or(true) {
                 crate::ui::new_tab::page(s, k)
             } else if let Some(tab) = s.active_tab() {
-                el()
-                    .key("webview")
+                el().key("webview")
                     .w_full()
                     .h_full()
                     .grow(1.0)

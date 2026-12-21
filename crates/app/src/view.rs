@@ -3,8 +3,8 @@
 use rune::{Cx, El, col};
 use rune_kit::root;
 
-use crate::ui;
 use crate::State;
+use crate::ui;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();

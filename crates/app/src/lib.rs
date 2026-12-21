@@ -6,12 +6,14 @@ mod view;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 
-use adblock::{host_of, AdBlocker};
+use adblock::{AdBlocker, FilterSubscription, RefreshReport, host_of};
 use engine::{BrowserEngine, EngineCommand, EngineEvent, MockEngine, TabId};
 use rune::{AppSpec, Key, KeyEvent, NativeView, TextEdit, Tx, Waker};
 
-pub use profile::{default_profile_dir, Bookmark, HistoryEntry};
+pub use profile::{Bookmark, HistoryEntry, StoredFilterList, default_profile_dir};
 pub use view::view;
 
 pub const TITLE: &str = "Rune Browser";
@@ -91,11 +93,19 @@ pub struct State {
     pub history: Vec<HistoryEntry>,
     pub bookmarks: Vec<Bookmark>,
     pub library_query: TextEdit,
+    pub filter_lists: Vec<StoredFilterList>,
+    pub filter_list_draft: TextEdit,
+    pub filter_list_error: Option<String>,
+    pub filter_refreshing: bool,
+    pub filter_status: String,
     pub engine_error: Option<String>,
     pub engine: Box<dyn BrowserEngine>,
     pub adblocker: Arc<AdBlocker>,
     profile_dir: Option<PathBuf>,
     saved_snapshot: Option<String>,
+    filter_cache_dir: Option<PathBuf>,
+    filter_refresh: Option<Receiver<RefreshReport>>,
+    filter_errors: Vec<(String, String)>,
 }
 
 impl Default for State {
@@ -125,11 +135,19 @@ impl State {
             history: Vec::new(),
             bookmarks: Vec::new(),
             library_query: TextEdit::new(""),
+            filter_lists: profile::default_filter_lists(),
+            filter_list_draft: TextEdit::new(""),
+            filter_list_error: None,
+            filter_refreshing: false,
+            filter_status: String::new(),
             engine_error,
             engine,
             adblocker,
             profile_dir: None,
             saved_snapshot: None,
+            filter_cache_dir: None,
+            filter_refresh: None,
+            filter_errors: Vec::new(),
         };
         state.settings.adblock_enabled = state.adblocker.enabled();
         state.settings.block_cosmetic = state.adblocker.cosmetic_enabled();
@@ -227,7 +245,8 @@ impl State {
         tab.address = TextEdit::new(url.clone());
         tab.blocked_count = 0;
         let id = tab.id;
-        self.engine.attach_tab(TabId(id), &self.tabs[self.active].view);
+        self.engine
+            .attach_tab(TabId(id), &self.tabs[self.active].view);
         self.engine.send(EngineCommand::Navigate {
             tab: TabId(id),
             url,
@@ -240,9 +259,7 @@ impl State {
         if let Some(tab) = self.active_tab()
             && tab.can_back
         {
-            self.engine.send(EngineCommand::Back {
-                tab: TabId(tab.id),
-            });
+            self.engine.send(EngineCommand::Back { tab: TabId(tab.id) });
         }
     }
 
@@ -250,9 +267,8 @@ impl State {
         if let Some(tab) = self.active_tab()
             && tab.can_forward
         {
-            self.engine.send(EngineCommand::Forward {
-                tab: TabId(tab.id),
-            });
+            self.engine
+                .send(EngineCommand::Forward { tab: TabId(tab.id) });
         }
     }
 
@@ -261,13 +277,9 @@ impl State {
             return;
         };
         let cmd = if tab.loading {
-            EngineCommand::Stop {
-                tab: TabId(tab.id),
-            }
+            EngineCommand::Stop { tab: TabId(tab.id) }
         } else {
-            EngineCommand::Reload {
-                tab: TabId(tab.id),
-            }
+            EngineCommand::Reload { tab: TabId(tab.id) }
         };
         self.engine.send(cmd);
     }
@@ -305,9 +317,8 @@ impl State {
             self.settings.paused_hosts.retain(|h| h != &host);
         }
         if let Some(tab) = self.active_tab() {
-            self.engine.send(EngineCommand::Reload {
-                tab: TabId(tab.id),
-            });
+            self.engine
+                .send(EngineCommand::Reload { tab: TabId(tab.id) });
         }
         self.persist_if_changed();
     }
@@ -379,6 +390,180 @@ impl State {
         self.persist_if_changed();
     }
 
+    pub fn enable_filter_lists(&mut self, dir: PathBuf) {
+        self.filter_cache_dir = Some(dir);
+        self.apply_cached_filter_lists();
+        self.refresh_filter_lists();
+    }
+
+    pub fn filter_cache_ready(&self) -> bool {
+        self.filter_cache_dir.is_some()
+    }
+
+    pub fn filter_list_updated_ms(&self, id: &str) -> Option<u64> {
+        let dir = self.filter_cache_dir.as_ref()?;
+        adblock::cache_updated_ms(dir, id)
+    }
+
+    pub fn filter_list_error_for(&self, id: &str) -> Option<&str> {
+        self.filter_errors
+            .iter()
+            .find(|(list_id, _)| list_id == id)
+            .map(|(_, err)| err.as_str())
+    }
+
+    pub fn toggle_filter_list(&mut self, id: &str) {
+        let Some(list) = self.filter_lists.iter_mut().find(|item| item.id == id) else {
+            return;
+        };
+        list.enabled = !list.enabled;
+        self.apply_cached_filter_lists();
+        self.persist_if_changed();
+        if self
+            .filter_lists
+            .iter()
+            .any(|item| item.id == id && item.enabled)
+        {
+            self.refresh_filter_lists();
+        }
+    }
+
+    pub fn add_filter_list_from_draft(&mut self) {
+        let url = self.filter_list_draft.text.trim().to_string();
+        if self.add_filter_list(&url) {
+            self.filter_list_draft = TextEdit::new("");
+        }
+    }
+
+    pub fn add_filter_list(&mut self, url: &str) -> bool {
+        let url = url.trim();
+        self.filter_list_error = None;
+        if !adblock::is_http_list_url(url) {
+            self.filter_list_error = Some("Enter an http or https list URL.".into());
+            return false;
+        }
+        if self
+            .filter_lists
+            .iter()
+            .any(|item| item.url.eq_ignore_ascii_case(url))
+        {
+            self.filter_list_error = Some("That list is already subscribed.".into());
+            return false;
+        }
+        if self
+            .filter_lists
+            .iter()
+            .filter(|item| !item.builtin)
+            .count()
+            >= adblock::MAX_CUSTOM_LISTS
+        {
+            self.filter_list_error = Some("Custom list limit reached.".into());
+            return false;
+        }
+        let host = host_of(url);
+        self.filter_lists.push(StoredFilterList {
+            id: adblock::custom_list_id(url),
+            title: if host.is_empty() {
+                "Custom list".into()
+            } else {
+                host
+            },
+            url: url.to_string(),
+            enabled: true,
+            builtin: false,
+        });
+        self.apply_cached_filter_lists();
+        self.persist_if_changed();
+        self.refresh_filter_lists();
+        true
+    }
+
+    pub fn remove_filter_list(&mut self, id: &str) {
+        let before = self.filter_lists.len();
+        self.filter_lists
+            .retain(|item| item.builtin || item.id != id);
+        if self.filter_lists.len() == before {
+            return;
+        }
+        self.filter_errors.retain(|(list_id, _)| list_id != id);
+        self.apply_cached_filter_lists();
+        self.persist_if_changed();
+    }
+
+    pub fn refresh_filter_lists(&mut self) {
+        let Some(dir) = self.filter_cache_dir.clone() else {
+            return;
+        };
+        if self.filter_refreshing {
+            return;
+        }
+        let subscriptions = self.subscriptions();
+        if !subscriptions.iter().any(|item| item.enabled) {
+            self.filter_status = "All filter lists are off. Starter rules still apply.".into();
+            self.apply_cached_filter_lists();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.filter_refreshing = true;
+        self.filter_status = "Refreshing filter lists…".into();
+        self.filter_refresh = Some(rx);
+        let _ = thread::Builder::new()
+            .name("adblock-refresh".into())
+            .spawn(move || {
+                let report = adblock::download_subscriptions(&dir, &subscriptions);
+                let _ = tx.send(report);
+            });
+    }
+
+    fn subscriptions(&self) -> Vec<FilterSubscription> {
+        self.filter_lists
+            .iter()
+            .map(|item| FilterSubscription {
+                id: item.id.clone(),
+                title: item.title.clone(),
+                url: item.url.clone(),
+                enabled: item.enabled,
+                builtin: item.builtin,
+            })
+            .collect()
+    }
+
+    fn apply_cached_filter_lists(&mut self) {
+        let Some(dir) = self.filter_cache_dir.clone() else {
+            return;
+        };
+        let lists = adblock::load_cached_subscriptions(&dir, &self.subscriptions());
+        self.adblocker.replace_lists(lists);
+    }
+
+    fn poll_filter_refresh(&mut self) -> bool {
+        let Some(rx) = self.filter_refresh.as_ref() else {
+            return self.filter_refreshing;
+        };
+        match rx.try_recv() {
+            Ok(report) => {
+                self.filter_refresh = None;
+                self.filter_refreshing = false;
+                self.filter_errors = report.errors;
+                self.adblocker.replace_lists(report.lists);
+                let failed = self.filter_errors.len();
+                self.filter_status = if failed == 0 {
+                    "Filter lists updated.".into()
+                } else {
+                    format!("{failed} list(s) failed to refresh.")
+                };
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.filter_refresh = None;
+                self.filter_refreshing = false;
+                self.filter_status = "Filter list refresh stopped.".into();
+                true
+            }
+        }
+    }
+
     pub fn enable_persistence(&mut self, dir: PathBuf) {
         self.profile_dir = Some(dir);
         if let Some(dir) = self.profile_dir.clone()
@@ -402,7 +587,9 @@ impl State {
             .set_paused_hosts(self.settings.paused_hosts.clone());
         self.history = saved.history;
         self.bookmarks = saved.bookmarks;
+        self.filter_lists = profile::normalize_filter_lists(saved.filter_lists);
         self.restore_session(saved.session);
+        self.apply_cached_filter_lists();
     }
 
     fn restore_session(&mut self, session: profile::StoredSession) {
@@ -469,6 +656,7 @@ impl State {
             },
             history: self.history.clone(),
             bookmarks: self.bookmarks.clone(),
+            filter_lists: self.filter_lists.clone(),
         }
     }
 
@@ -535,9 +723,8 @@ impl State {
 
     fn focus_active(&mut self) {
         if let Some(tab) = self.tabs.get(self.active) {
-            self.engine.send(EngineCommand::FocusTab {
-                tab: TabId(tab.id),
-            });
+            self.engine
+                .send(EngineCommand::FocusTab { tab: TabId(tab.id) });
             self.engine.send(EngineCommand::SetVisible {
                 tab: TabId(tab.id),
                 visible: true,
@@ -706,8 +893,9 @@ fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     if had_events {
         s.apply_events(events);
     }
+    let lists_updated = s.poll_filter_refresh();
     s.persist_if_changed();
-    pending || had_events
+    pending || had_events || lists_updated
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -783,7 +971,12 @@ mod tests {
     use rune::{Env, Runtime};
 
     fn runtime() -> Runtime<State> {
-        Runtime::new(State::default(), view::view, (1100.0, 740.0), Env::new(true, 2.0))
+        Runtime::new(
+            State::default(),
+            view::view,
+            (1100.0, 740.0),
+            Env::new(true, 2.0),
+        )
     }
 
     #[test]
@@ -861,7 +1054,8 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.shield_open);
-        rt.state.navigate_active("https://news.example/story".into());
+        rt.state
+            .navigate_active("https://news.example/story".into());
         rt.state.pause_active_host(true);
         assert!(rt.state.adblocker.is_paused("news.example"));
         rt.state.pause_active_host(false);
@@ -953,8 +1147,12 @@ mod tests {
         drain(&mut bookmarks_state);
         bookmarks_state.toggle_bookmark();
         bookmarks_state.pane = SidebarPane::Bookmarks;
-        let mut bookmarks =
-            Runtime::new(bookmarks_state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        let mut bookmarks = Runtime::new(
+            bookmarks_state,
+            view::view,
+            (1100.0, 740.0),
+            Env::new(true, 2.0),
+        );
         bookmarks.frame(0.0);
         assert!(bookmarks.find("bookmarks-pane").is_some());
         assert!(bookmarks.find("bookmark-row-0").is_some());
@@ -985,6 +1183,58 @@ mod tests {
         assert_eq!(restored.history.len(), 2);
         assert_eq!(restored.bookmarks.len(), 1);
         assert_eq!(restored.bookmarks[0].url, "https://example.com/one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_filter_lists_persist_and_settings_render() {
+        let dir = temp_profile_dir("filters");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        assert_eq!(state.filter_lists.len(), 2);
+        assert!(state.add_filter_list("https://filters.example/custom.txt"));
+        assert!(!state.add_filter_list("file:///tmp/list.txt"));
+        assert_eq!(
+            state.filter_list_error.as_deref(),
+            Some("Enter an http or https list URL.")
+        );
+        state.toggle_filter_list(adblock::EASYPRIVACY_ID);
+        assert!(
+            state
+                .filter_lists
+                .iter()
+                .any(|item| item.id == adblock::EASYPRIVACY_ID && !item.enabled)
+        );
+        state.persist_if_changed();
+
+        let mut restored = State::default();
+        restored.enable_persistence(dir.clone());
+        assert_eq!(restored.filter_lists.len(), 3);
+        assert!(
+            restored
+                .filter_lists
+                .iter()
+                .any(|item| item.url == "https://filters.example/custom.txt")
+        );
+        assert!(
+            restored
+                .filter_lists
+                .iter()
+                .any(|item| item.id == adblock::EASYPRIVACY_ID && !item.enabled)
+        );
+        restored.remove_filter_list(&adblock::custom_list_id(
+            "https://filters.example/custom.txt",
+        ));
+        assert_eq!(restored.filter_lists.len(), 2);
+
+        restored.pane = SidebarPane::Settings;
+        let mut rt = Runtime::new(restored, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-pane").is_some());
+        assert!(rt.find("settings-filter-refresh").is_some());
+        assert!(rt.find("settings-filter-url").is_some());
+        assert!(rt.find("settings-filter-add").is_some());
+        assert!(rt.find("settings-filter-0").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
