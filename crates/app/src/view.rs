@@ -86,7 +86,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(
             Button::new(if s.on { "Lights on" } else { "Lights off" })
                 .on_press(|s: &mut State| s.on = !s.on)
-                .build(&k)
+                .build(k)
                 .key("toolbar-toggle"),
         );
 
@@ -99,9 +99,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .padding(8.0)
         .gap(4.0)
         .fill(k.c.bg_base)
-        .child(nav_item(&k, "Home", "nav-home", s.nav == 0, 0))
-        .child(nav_item(&k, "Settings", "nav-settings", s.nav == 1, 1))
-        .child(nav_item(&k, "About", "nav-about", s.nav == 2, 2));
+        .child(nav_item(k, "Home", "nav-home", s.nav == 0, 0))
+        .child(nav_item(k, "Settings", "nav-settings", s.nav == 1, 1))
+        .child(nav_item(k, "About", "nav-about", s.nav == 2, 2));
 
     let body_copy = match s.nav {
         1 => "Settings — tweak switches and keep edits in view.rs for hot patch.",
@@ -131,7 +131,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     Switch::new(s.on)
                         .label("Enable feature")
                         .on_toggle(|s: &mut State| s.on = !s.on)
-                        .build(&k)
+                        .build(k)
                         .key("switch"),
                 ),
         );
