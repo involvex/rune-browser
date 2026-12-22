@@ -9,20 +9,6 @@ Locked decisions:
 
 ## Now
 
-- [ ] **Extended Settings Menu.** Split the flat pane in `crates/app/src/ui/settings.rs` into sectioned settings (section sub-nav in `State`, kit `ListRow` / `Switch` rows). Desktop first; Settings has no engine dependency.
-
-  Sections:
-
-  - General: homepage, new-tab behavior, startup (restore tabs vs homepage), search-engine presets (named engines plus custom `{}` template with validation).
-  - Appearance: theme (already shipped), default zoom / font size.
-  - Privacy and security: manage per-site paused hosts (`paused_hosts` is already persisted and only reachable from the shield today). HTTPS-only and block-popups flags may be stored, but stay disabled in the UI until the engine enforces them. Do not ship toggles that do nothing.
-  - Data: clear history, clear bookmarks, reset settings, export / import profile.
-  - Advanced / About: filter-list auto-refresh interval, engine and version info.
-
-  Schema: add fields to `StoredSettings` in `crates/app/src/profile.rs` with `#[serde(default)]` so legacy `profile.json` still loads. Update `BrowserSettings`, snapshot, and apply in `crates/app/src/lib.rs`. Keep the existing roundtrip / legacy-load test pattern.
-
-  Verify: `cargo test -p app` (new section keys and persistence), `rune check`, manual `rune dev`.
-
 - [ ] **Android spike (go / no-go).** Timeboxed proof that the pinned Rune rev (`668869001c7c`, kept in lockstep with `rune-kit` and `rune-theme-opencode`) can host a real page engine. Do not start the APK MVP until every gate criterion below passes.
 
   Deliverables:
@@ -61,8 +47,8 @@ Locked decisions:
 - [ ] **Android APK MVP** (only if the spike passes). Signing keys never in the repo. CI Android job (JDK / NDK + Rust Android target) as an extra asset on `.github/workflows/release.yml`. Downloads and share intents. Sideload instructions. Play Store only after sideload is solid. State the CI and signing commitment explicitly before starting.
 - [ ] **Extensions E2.** Declarative request rules fed into `AdBlocker` as extra `FilterSource`s. Toolbar button plus Rune-rendered popup / options pane. Context actions.
 - [ ] **Extensions E3.** `.rune-ext.zip` packaging / import with hash display. Developer docs. Optional MV2 / MV3 subset loader scoped as best-effort content scripts only. Documented incompatibilities stay.
-- [ ] **Settings follow-ups, engine-gated.** Downloads directory and save-as. Third-party cookie controls. Default-browser prompt (desktop OS registration).
-- [ ] **Share.** When Android sideload or E1 is installable, add a `SHARE.md` draft in the PR. Do not post publicly from this repo.
+- [ ] **Settings follow-ups, engine-gated.** Default zoom / font size. HTTPS-only mode. Block pop-ups. Filter-list auto-refresh interval. Export / import profile. Downloads directory and save-as. Third-party cookie controls. Default-browser prompt (desktop OS registration).
+- [ ] **Share.** Desktop Extended Settings is installable; `SHARE.md` is drafted. When Android sideload or E1 is also installable, refresh the draft. Do not post publicly from this repo.
 
 ## Done
 
@@ -70,13 +56,14 @@ Locked decisions:
 - [x] Starter ad blocking plus EasyList / EasyPrivacy and custom filter lists (refresh, subscribe, persist).
 - [x] History, bookmarks, persisted settings / session, System / Light / Dark theme.
 - [x] Single-pane Settings: theme, ad-block and cosmetic toggles, search URL, homepage, filter lists.
+- [x] **Extended Settings Menu (v1).** Sectioned Settings: General (homepage, new-tab, startup, search presets plus custom `{}` template), Appearance (theme), Privacy (ad-block, cosmetic, paused hosts), Data (clear history, clear bookmarks, reset settings with two-step confirm), Advanced (filter lists, About version). Zoom/font, HTTPS-only, block-popups, filter auto-refresh interval, and export/import deferred.
 - [x] Headless `MockEngine` tests, Windows release binary, tag-driven GitHub Release.
 
 ## Review
 
 Current product is Windows desktop only. `crates/desktop` is a thin binary. `crates/engine` exposes `BrowserEngine` with `MockEngine` (headless and non-Windows fallback) and Windows-only `WebView2Engine`. `platform_engine()` falls back to mock elsewhere. There is no Android crate and no macOS / Linux native engine.
 
-Shared UI is already inset-aware (`safe_area`, `keyboard_inset`) and hot-patchable. Settings persist as `StoredSettings { homepage, search_engine_url, adblock_enabled, paused_hosts, block_cosmetic, theme }`. New fields need serde defaults. Ad-block already injects cosmetic JS via `AddScriptToExecuteOnDocumentCreated`; that is the content-script precedent. `EngineCommand` today is Navigate / Back / Forward / Reload / Stop / Close / Focus / SetVisible — no script execution and no page-to-host message channel. CI and release are Windows-only (`windows-latest`, `rune-browser-windows-x64.exe`).
+Shared UI is already inset-aware (`safe_area`, `keyboard_inset`) and hot-patchable. Settings persist as `StoredSettings { homepage, search_engine_url, adblock_enabled, paused_hosts, block_cosmetic, theme, startup_behavior, new_tab_behavior, search_preset }`. New fields need serde defaults. Ad-block already injects cosmetic JS via `AddScriptToExecuteOnDocumentCreated`; that is the content-script precedent. `EngineCommand` today is Navigate / Back / Forward / Reload / Stop / Close / Focus / SetVisible — no script execution and no page-to-host message channel. CI and release are Windows-only (`windows-latest`, `rune-browser-windows-x64.exe`).
 
 Sequencing:
 

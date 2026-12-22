@@ -59,6 +59,122 @@ impl ThemeChoice {
     }
 }
 
+/// What to open when the desktop app starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupBehavior {
+    #[default]
+    RestoreTabs,
+    Homepage,
+}
+
+impl StartupBehavior {
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Homepage,
+            _ => Self::RestoreTabs,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::RestoreTabs => 0,
+            Self::Homepage => 1,
+        }
+    }
+}
+
+/// What a newly opened tab shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewTabBehavior {
+    #[default]
+    NewTabPage,
+    Homepage,
+}
+
+impl NewTabBehavior {
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Homepage,
+            _ => Self::NewTabPage,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::NewTabPage => 0,
+            Self::Homepage => 1,
+        }
+    }
+}
+
+/// Named search engines. `search_engine_url` stays the applied `{}` template.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchEnginePreset {
+    #[default]
+    DuckDuckGo,
+    Google,
+    Bing,
+    Brave,
+    Custom,
+}
+
+impl SearchEnginePreset {
+    pub const LABELS: [&'static str; 5] = ["DuckDuckGo", "Google", "Bing", "Brave", "Custom"];
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Google,
+            2 => Self::Bing,
+            3 => Self::Brave,
+            4 => Self::Custom,
+            _ => Self::DuckDuckGo,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::DuckDuckGo => 0,
+            Self::Google => 1,
+            Self::Bing => 2,
+            Self::Brave => 3,
+            Self::Custom => 4,
+        }
+    }
+
+    pub fn template(self) -> Option<&'static str> {
+        match self {
+            Self::DuckDuckGo => Some(crate::DEFAULT_SEARCH),
+            Self::Google => Some("https://www.google.com/search?q={}"),
+            Self::Bing => Some("https://www.bing.com/search?q={}"),
+            Self::Brave => Some("https://search.brave.com/search?q={}"),
+            Self::Custom => None,
+        }
+    }
+
+    pub fn from_template(url: &str) -> Self {
+        let url = url.trim();
+        for preset in [Self::DuckDuckGo, Self::Google, Self::Bing, Self::Brave] {
+            if preset.template() == Some(url) {
+                return preset;
+            }
+        }
+        Self::Custom
+    }
+}
+
+/// `{}` query template that `normalize_input` can apply.
+pub fn valid_search_template(template: &str) -> bool {
+    let template = template.trim();
+    if template.is_empty() || !template.contains("{}") {
+        return false;
+    }
+    let lower = template.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSettings {
     #[serde(default = "default_home")]
@@ -73,6 +189,12 @@ pub struct StoredSettings {
     pub block_cosmetic: bool,
     #[serde(default)]
     pub theme: ThemeChoice,
+    #[serde(default)]
+    pub startup_behavior: StartupBehavior,
+    #[serde(default)]
+    pub new_tab_behavior: NewTabBehavior,
+    #[serde(default)]
+    pub search_preset: SearchEnginePreset,
 }
 
 impl Default for StoredSettings {
@@ -84,6 +206,9 @@ impl Default for StoredSettings {
             paused_hosts: Vec::new(),
             block_cosmetic: true,
             theme: ThemeChoice::System,
+            startup_behavior: StartupBehavior::RestoreTabs,
+            new_tab_behavior: NewTabBehavior::NewTabPage,
+            search_preset: SearchEnginePreset::DuckDuckGo,
         }
     }
 }
@@ -304,6 +429,9 @@ mod tests {
                 paused_hosts: vec!["news.example".into()],
                 block_cosmetic: false,
                 theme: ThemeChoice::Dark,
+                startup_behavior: StartupBehavior::Homepage,
+                new_tab_behavior: NewTabBehavior::Homepage,
+                search_preset: SearchEnginePreset::Custom,
             },
             session: StoredSession {
                 active: 1,
@@ -336,6 +464,36 @@ mod tests {
         let legacy = r#"{"settings":{"homepage":"https://example.com","search_engine_url":"https://duckduckgo.com/?q={}","adblock_enabled":true,"block_cosmetic":true}}"#;
         let parsed: Profile = serde_json::from_str(legacy).expect("legacy profile");
         assert_eq!(parsed.settings.theme, ThemeChoice::System);
+        assert_eq!(
+            parsed.settings.startup_behavior,
+            StartupBehavior::RestoreTabs
+        );
+        assert_eq!(parsed.settings.new_tab_behavior, NewTabBehavior::NewTabPage);
+        assert_eq!(
+            parsed.settings.search_preset,
+            SearchEnginePreset::DuckDuckGo
+        );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_template_validation() {
+        assert!(valid_search_template("https://duckduckgo.com/?q={}"));
+        assert!(valid_search_template("  http://localhost/?q={}  "));
+        assert!(!valid_search_template("https://example.com/search"));
+        assert!(!valid_search_template("file:///tmp/?q={}"));
+        assert!(!valid_search_template(""));
+        assert_eq!(
+            SearchEnginePreset::from_template(crate::DEFAULT_SEARCH),
+            SearchEnginePreset::DuckDuckGo
+        );
+        assert_eq!(
+            SearchEnginePreset::from_template("https://www.google.com/search?q={}"),
+            SearchEnginePreset::Google
+        );
+        assert_eq!(
+            SearchEnginePreset::from_template("https://search.example/?q={}"),
+            SearchEnginePreset::Custom
+        );
     }
 }

@@ -1,6 +1,6 @@
 # rune-browser
 
-A light Rune desktop browser with tabbed WebView2 pages, HTML5 video, ad blocking, history, and bookmarks. Settings can refresh EasyList / EasyPrivacy and add custom filter-list URLs. Settings, open tabs, history, bookmarks, and list subscriptions persist in the local app-state folder.
+A light Rune desktop browser with tabbed WebView2 pages, HTML5 video, ad blocking, history, and bookmarks. Settings are sectioned: homepage, startup, new-tab, search presets, theme, privacy, data tools, and filter lists. Settings, open tabs, history, bookmarks, and list subscriptions persist in the local app-state folder.
 
 ## Develop (desktop)
 

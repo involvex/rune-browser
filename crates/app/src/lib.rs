@@ -13,7 +13,10 @@ use adblock::{AdBlocker, FilterSubscription, RefreshReport, host_of};
 use engine::{BrowserEngine, EngineCommand, EngineEvent, MockEngine, TabId};
 use rune::{AppSpec, Key, KeyEvent, NativeView, TextEdit, Tx, Waker};
 
-pub use profile::{Bookmark, HistoryEntry, StoredFilterList, default_profile_dir};
+pub use profile::{
+    Bookmark, HistoryEntry, NewTabBehavior, SearchEnginePreset, StartupBehavior, StoredFilterList,
+    default_profile_dir,
+};
 pub use ui::TITLEBAR_H;
 pub use view::view;
 
@@ -27,6 +30,23 @@ pub enum SidebarPane {
     Settings,
     History,
     Bookmarks,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsSection {
+    #[default]
+    General,
+    Appearance,
+    Privacy,
+    Data,
+    Advanced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsAction {
+    ClearHistory,
+    ClearBookmarks,
+    ResetSettings,
 }
 
 pub struct TabState {
@@ -70,6 +90,9 @@ pub struct BrowserSettings {
     pub paused_hosts: Vec<String>,
     pub block_cosmetic: bool,
     pub theme: profile::ThemeChoice,
+    pub startup_behavior: profile::StartupBehavior,
+    pub new_tab_behavior: profile::NewTabBehavior,
+    pub search_preset: profile::SearchEnginePreset,
 }
 
 impl BrowserSettings {
@@ -81,6 +104,9 @@ impl BrowserSettings {
             paused_hosts: Vec::new(),
             block_cosmetic: true,
             theme: profile::ThemeChoice::System,
+            startup_behavior: profile::StartupBehavior::RestoreTabs,
+            new_tab_behavior: profile::NewTabBehavior::NewTabPage,
+            search_preset: profile::SearchEnginePreset::DuckDuckGo,
         }
     }
 }
@@ -93,6 +119,10 @@ pub struct State {
     pub shield_open: bool,
     pub pane: SidebarPane,
     pub settings: BrowserSettings,
+    pub settings_section: SettingsSection,
+    pub settings_search_error: Option<String>,
+    pub settings_confirm: Option<SettingsAction>,
+    committed_search: String,
     pub history: Vec<HistoryEntry>,
     pub bookmarks: Vec<Bookmark>,
     pub library_query: TextEdit,
@@ -135,6 +165,10 @@ impl State {
             shield_open: false,
             pane: SidebarPane::None,
             settings: BrowserSettings::new(),
+            settings_section: SettingsSection::General,
+            settings_search_error: None,
+            settings_confirm: None,
+            committed_search: DEFAULT_SEARCH.into(),
             history: Vec::new(),
             bookmarks: Vec::new(),
             library_query: TextEdit::new(""),
@@ -189,6 +223,20 @@ impl State {
         self.focus_active();
         self.pane = SidebarPane::None;
         self.persist_if_changed();
+    }
+
+    pub fn open_new_tab(&mut self) {
+        match self.settings.new_tab_behavior {
+            profile::NewTabBehavior::Homepage => {
+                let home = self.settings.homepage.text.trim().to_string();
+                if profile::is_recordable_url(&home) {
+                    self.open_tab(Some(home));
+                    return;
+                }
+            }
+            profile::NewTabBehavior::NewTabPage => {}
+        }
+        self.open_tab(None);
     }
 
     pub fn close_tab(&mut self, id: u64) {
@@ -308,6 +356,56 @@ impl State {
         self.persist_if_changed();
     }
 
+    pub fn set_settings_section(&mut self, section: SettingsSection) {
+        self.settings_section = section;
+        self.settings_confirm = None;
+    }
+
+    pub fn set_startup_behavior(&mut self, behavior: profile::StartupBehavior) {
+        self.settings.startup_behavior = behavior;
+        self.persist_if_changed();
+    }
+
+    pub fn set_new_tab_behavior(&mut self, behavior: profile::NewTabBehavior) {
+        self.settings.new_tab_behavior = behavior;
+        self.persist_if_changed();
+    }
+
+    pub fn apply_search_preset(&mut self, preset: profile::SearchEnginePreset) {
+        self.settings.search_preset = preset;
+        self.settings_search_error = None;
+        if let Some(template) = preset.template() {
+            self.settings.search_engine_url = TextEdit::new(template);
+            self.committed_search = template.into();
+        }
+        self.persist_if_changed();
+    }
+
+    pub fn set_custom_search_template(&mut self, text: &str) -> bool {
+        let trimmed = text.trim();
+        if !profile::valid_search_template(trimmed) {
+            self.settings_search_error =
+                Some("Enter an http or https search URL with {} for the query.".into());
+            return false;
+        }
+        self.settings.search_preset = profile::SearchEnginePreset::Custom;
+        self.settings.search_engine_url = TextEdit::new(trimmed);
+        self.committed_search = trimmed.into();
+        self.settings_search_error = None;
+        self.persist_if_changed();
+        true
+    }
+
+    pub fn commit_search_template(&mut self) {
+        if self.settings.search_preset != profile::SearchEnginePreset::Custom {
+            return;
+        }
+        let text = self.settings.search_engine_url.text.clone();
+        if !self.set_custom_search_template(&text) {
+            self.settings.search_engine_url = TextEdit::new(self.committed_search.clone());
+        }
+    }
+
     pub fn pause_active_host(&mut self, paused: bool) {
         let Some(url) = self.active_tab().map(|t| t.url.clone()) else {
             return;
@@ -316,19 +414,31 @@ impl State {
         if host.is_empty() {
             return;
         }
-        self.adblocker.set_paused(&host, paused);
-        if paused {
-            if !self.settings.paused_hosts.iter().any(|h| h == &host) {
-                self.settings.paused_hosts.push(host);
-            }
-        } else {
-            self.settings.paused_hosts.retain(|h| h != &host);
-        }
+        self.set_host_paused(&host, paused);
         if let Some(tab) = self.active_tab() {
             self.engine
                 .send(EngineCommand::Reload { tab: TabId(tab.id) });
         }
         self.persist_if_changed();
+    }
+
+    pub fn remove_paused_host(&mut self, host: &str) {
+        if host.trim().is_empty() {
+            return;
+        }
+        self.set_host_paused(host, false);
+        self.persist_if_changed();
+    }
+
+    fn set_host_paused(&mut self, host: &str, paused: bool) {
+        self.adblocker.set_paused(host, paused);
+        if paused {
+            if !self.settings.paused_hosts.iter().any(|h| h == host) {
+                self.settings.paused_hosts.push(host.to_string());
+            }
+        } else {
+            self.settings.paused_hosts.retain(|h| h != host);
+        }
     }
 
     pub fn toggle_pane(&mut self, pane: SidebarPane) {
@@ -339,6 +449,7 @@ impl State {
         };
         if self.pane != SidebarPane::None {
             self.library_query = TextEdit::new("");
+            self.settings_confirm = None;
         }
         self.shield_open = false;
     }
@@ -396,6 +507,59 @@ impl State {
         }
         self.history.clear();
         self.persist_if_changed();
+    }
+
+    pub fn clear_bookmarks(&mut self) {
+        if self.bookmarks.is_empty() {
+            return;
+        }
+        self.bookmarks.clear();
+        self.persist_if_changed();
+    }
+
+    pub fn reset_settings(&mut self) {
+        let defaults = profile::StoredSettings::default();
+        self.settings.homepage = TextEdit::new(defaults.homepage);
+        self.settings.search_engine_url = TextEdit::new(defaults.search_engine_url.clone());
+        self.settings.adblock_enabled = defaults.adblock_enabled;
+        self.settings.block_cosmetic = defaults.block_cosmetic;
+        self.settings.paused_hosts = defaults.paused_hosts;
+        self.settings.theme = defaults.theme;
+        self.settings.startup_behavior = defaults.startup_behavior;
+        self.settings.new_tab_behavior = defaults.new_tab_behavior;
+        self.settings.search_preset = defaults.search_preset;
+        self.committed_search = defaults.search_engine_url;
+        self.settings_search_error = None;
+        self.settings_confirm = None;
+        self.adblocker.set_enabled(self.settings.adblock_enabled);
+        self.adblocker
+            .set_cosmetic_enabled(self.settings.block_cosmetic);
+        self.adblocker
+            .set_paused_hosts(self.settings.paused_hosts.clone());
+        self.persist_if_changed();
+    }
+
+    pub fn request_settings_action(&mut self, action: SettingsAction) {
+        if self.settings_confirm == Some(action) {
+            self.confirm_settings_action();
+            return;
+        }
+        self.settings_confirm = Some(action);
+    }
+
+    pub fn cancel_settings_action(&mut self) {
+        self.settings_confirm = None;
+    }
+
+    fn confirm_settings_action(&mut self) {
+        let Some(action) = self.settings_confirm.take() else {
+            return;
+        };
+        match action {
+            SettingsAction::ClearHistory => self.clear_history(),
+            SettingsAction::ClearBookmarks => self.clear_bookmarks(),
+            SettingsAction::ResetSettings => self.reset_settings(),
+        }
     }
 
     pub fn enable_filter_lists(&mut self, dir: PathBuf) {
@@ -584,11 +748,26 @@ impl State {
 
     fn apply_profile(&mut self, saved: profile::Profile) {
         self.settings.homepage = TextEdit::new(saved.settings.homepage);
-        self.settings.search_engine_url = TextEdit::new(saved.settings.search_engine_url);
+        let search = if profile::valid_search_template(&saved.settings.search_engine_url) {
+            saved.settings.search_engine_url
+        } else {
+            DEFAULT_SEARCH.into()
+        };
+        self.settings.search_engine_url = TextEdit::new(search.clone());
+        self.committed_search = search.clone();
         self.settings.adblock_enabled = saved.settings.adblock_enabled;
         self.settings.block_cosmetic = saved.settings.block_cosmetic;
         self.settings.paused_hosts = saved.settings.paused_hosts;
         self.settings.theme = saved.settings.theme;
+        self.settings.startup_behavior = saved.settings.startup_behavior;
+        self.settings.new_tab_behavior = saved.settings.new_tab_behavior;
+        self.settings.search_preset =
+            if saved.settings.search_preset == profile::SearchEnginePreset::Custom {
+                profile::SearchEnginePreset::Custom
+            } else {
+                profile::SearchEnginePreset::from_template(&search)
+            };
+        self.settings_search_error = None;
         self.adblocker.set_enabled(self.settings.adblock_enabled);
         self.adblocker
             .set_cosmetic_enabled(self.settings.block_cosmetic);
@@ -597,8 +776,35 @@ impl State {
         self.history = saved.history;
         self.bookmarks = saved.bookmarks;
         self.filter_lists = profile::normalize_filter_lists(saved.filter_lists);
-        self.restore_session(saved.session);
+        match self.settings.startup_behavior {
+            profile::StartupBehavior::RestoreTabs => self.restore_session(saved.session),
+            profile::StartupBehavior::Homepage => self.open_startup_homepage(),
+        }
         self.apply_cached_filter_lists();
+    }
+
+    fn open_startup_homepage(&mut self) {
+        let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
+        for id in ids {
+            self.engine.send(EngineCommand::CloseTab { tab: TabId(id) });
+        }
+        self.tabs.clear();
+        self.active = 0;
+        let home = self.settings.homepage.text.trim().to_string();
+        if profile::is_recordable_url(&home) {
+            self.open_tab(Some(home));
+        } else {
+            self.open_tab(None);
+        }
+        if let Some(tab) = self.active_tab_mut() {
+            tab.skip_history = true;
+        }
+        self.pane = SidebarPane::None;
+        self.sync_engine();
+        let events = self.engine.drain_events();
+        if !events.is_empty() {
+            self.apply_events(events);
+        }
     }
 
     fn restore_session(&mut self, session: profile::StoredSession) {
@@ -643,11 +849,20 @@ impl State {
         profile::Profile {
             settings: profile::StoredSettings {
                 homepage: self.settings.homepage.text.clone(),
-                search_engine_url: self.settings.search_engine_url.text.clone(),
+                search_engine_url: if profile::valid_search_template(
+                    &self.settings.search_engine_url.text,
+                ) {
+                    self.settings.search_engine_url.text.clone()
+                } else {
+                    self.committed_search.clone()
+                },
                 adblock_enabled: self.settings.adblock_enabled,
                 paused_hosts: self.settings.paused_hosts.clone(),
                 block_cosmetic: self.settings.block_cosmetic,
                 theme: self.settings.theme,
+                startup_behavior: self.settings.startup_behavior,
+                new_tab_behavior: self.settings.new_tab_behavior,
+                search_preset: self.settings.search_preset,
             },
             session: profile::StoredSession {
                 active: self.active,
@@ -675,6 +890,9 @@ impl State {
             return;
         };
         let profile = self.snapshot_profile();
+        if profile::valid_search_template(&profile.settings.search_engine_url) {
+            self.committed_search = profile.settings.search_engine_url.clone();
+        }
         let Ok(text) = serde_json::to_string(&profile) else {
             return;
         };
@@ -925,7 +1143,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if ev.is_command('t') {
-        s.open_tab(None);
+        s.open_new_tab();
         return true;
     }
     if ev.is_command('w') {
@@ -1241,14 +1459,17 @@ mod tests {
         assert_eq!(restored.filter_lists.len(), 2);
 
         restored.pane = SidebarPane::Settings;
+        restored.set_settings_section(SettingsSection::Advanced);
         let mut rt = Runtime::new(restored, view::view, (1100.0, 740.0), Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("settings-pane").is_some());
+        assert!(rt.find("settings-nav-advanced").is_some());
         assert!(rt.find("settings-filter-refresh").is_some());
         assert!(rt.find("settings-filter-url").is_some());
         assert!(rt.find("settings-filter-add").is_some());
         assert!(rt.find("settings-filter-0").is_some());
-        assert!(rt.find("settings-theme").is_some());
+        assert!(rt.find("settings-about").is_some());
+        assert!(rt.find("settings-theme").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1267,10 +1488,231 @@ mod tests {
         restored.enable_persistence(dir.clone());
         assert_eq!(restored.settings.theme, profile::ThemeChoice::Light);
         restored.pane = SidebarPane::Settings;
+        restored.set_settings_section(SettingsSection::Appearance);
         let mut rt = Runtime::new(restored, view::view, (1100.0, 740.0), Env::new(true, 2.0));
         rt.frame(0.0);
         assert!(rt.find("settings-theme").is_some());
+        assert!(rt.find("settings-home").is_none());
         assert!(rt.find("new-tab-page").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_sections_render_and_switch() {
+        let state = State {
+            pane: SidebarPane::Settings,
+            ..State::default()
+        };
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-nav-general").is_some());
+        assert!(rt.find("settings-nav-appearance").is_some());
+        assert!(rt.find("settings-nav-privacy").is_some());
+        assert!(rt.find("settings-nav-data").is_some());
+        assert!(rt.find("settings-nav-advanced").is_some());
+        assert!(rt.find("settings-home").is_some());
+        assert!(rt.find("settings-search").is_some());
+        assert!(rt.find("settings-new-tab").is_some());
+        assert!(rt.find("settings-startup").is_some());
+        assert!(rt.find("settings-search-preset").is_some());
+        assert!(rt.find("settings-theme").is_none());
+        assert!(rt.find("settings-adblock").is_none());
+        assert!(rt.find("settings-filter-refresh").is_none());
+
+        let (x, y) = rt
+            .find("settings-nav-privacy")
+            .expect("settings-nav-privacy");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.settings_section, SettingsSection::Privacy);
+        assert!(rt.find("settings-adblock").is_some());
+        assert!(rt.find("settings-cosmetic").is_some());
+        assert!(rt.find("settings-paused-empty").is_some());
+        assert!(rt.find("settings-home").is_none());
+
+        let (x, y) = rt.find("settings-nav-data").expect("settings-nav-data");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.settings_section, SettingsSection::Data);
+        assert!(rt.find("settings-clear-history").is_some());
+        assert!(rt.find("settings-clear-bookmarks").is_some());
+        assert!(rt.find("settings-reset").is_some());
+        assert!(rt.find("settings-adblock").is_none());
+    }
+
+    #[test]
+    fn paused_hosts_can_be_removed_from_settings() {
+        let dir = temp_profile_dir("paused");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        state.navigate_active("https://news.example/story".into());
+        drain(&mut state);
+        state.pause_active_host(true);
+        assert!(state.adblocker.is_paused("news.example"));
+        assert_eq!(
+            state.settings.paused_hosts,
+            vec!["news.example".to_string()]
+        );
+        state.remove_paused_host("news.example");
+        assert!(!state.adblocker.is_paused("news.example"));
+        assert!(state.settings.paused_hosts.is_empty());
+
+        state.pause_active_host(true);
+        state.persist_if_changed();
+        let mut restored = State::default();
+        restored.enable_persistence(dir.clone());
+        assert!(restored.adblocker.is_paused("news.example"));
+        restored.remove_paused_host("news.example");
+        let mut again = State::default();
+        again.enable_persistence(dir.clone());
+        assert!(!again.adblocker.is_paused("news.example"));
+        assert!(again.settings.paused_hosts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn data_actions_clear_and_reset_keep_library() {
+        let mut state = State::default();
+        state.navigate_active("https://example.com".into());
+        drain(&mut state);
+        state.toggle_bookmark();
+        state.set_theme(profile::ThemeChoice::Dark);
+        state.set_adblock_enabled(false);
+        state.settings.homepage = TextEdit::new("https://home.example");
+        assert!(state.add_filter_list("https://filters.example/custom.txt"));
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.bookmarks.len(), 1);
+
+        state.clear_bookmarks();
+        assert!(state.bookmarks.is_empty());
+        assert_eq!(state.history.len(), 1);
+
+        state.toggle_bookmark();
+        state.reset_settings();
+        assert_eq!(state.settings.theme, profile::ThemeChoice::System);
+        assert!(state.settings.adblock_enabled);
+        assert_eq!(state.settings.homepage.text, DEFAULT_HOME);
+        assert_eq!(
+            state.settings.search_preset,
+            profile::SearchEnginePreset::DuckDuckGo
+        );
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.bookmarks.len(), 1);
+        assert_eq!(state.filter_lists.len(), 3);
+    }
+
+    #[test]
+    fn startup_homepage_skips_session_restore() {
+        let dir = temp_profile_dir("startup");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        state.settings.homepage = TextEdit::new("https://home.example");
+        state.navigate_active("https://example.com/one".into());
+        drain(&mut state);
+        state.open_tab(Some("https://example.com/two".into()));
+        drain(&mut state);
+        state.persist_if_changed();
+
+        let mut restored = State::default();
+        restored.enable_persistence(dir.clone());
+        assert_eq!(restored.tabs.len(), 2);
+
+        let mut homepage_state = State::default();
+        homepage_state.enable_persistence(dir.clone());
+        homepage_state.set_startup_behavior(profile::StartupBehavior::Homepage);
+        homepage_state.settings.homepage = TextEdit::new("https://home.example");
+        homepage_state.persist_if_changed();
+
+        let mut started = State::default();
+        started.enable_persistence(dir.clone());
+        assert_eq!(started.tabs.len(), 1);
+        assert_eq!(
+            started.active_tab().map(|t| t.url.as_str()),
+            Some("https://home.example")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_presets_and_custom_template_validation() {
+        let mut state = State::default();
+        state.apply_search_preset(profile::SearchEnginePreset::Google);
+        assert_eq!(
+            state.settings.search_engine_url.text,
+            "https://www.google.com/search?q={}"
+        );
+        assert_eq!(
+            state.settings.search_preset,
+            profile::SearchEnginePreset::Google
+        );
+        state.apply_search_preset(profile::SearchEnginePreset::Custom);
+        assert!(state.set_custom_search_template("https://search.example/?q={}"));
+        assert_eq!(
+            state.settings.search_engine_url.text,
+            "https://search.example/?q={}"
+        );
+        assert!(!state.set_custom_search_template("https://search.example/search"));
+        assert_eq!(
+            state.settings.search_engine_url.text,
+            "https://search.example/?q={}"
+        );
+        assert!(state.settings_search_error.is_some());
+        assert!(!state.set_custom_search_template("ftp://search.example/?q={}"));
+        assert_eq!(
+            state.settings.search_engine_url.text,
+            "https://search.example/?q={}"
+        );
+    }
+
+    #[test]
+    fn new_tab_behavior_honors_homepage() {
+        let mut state = State::default();
+        state.open_new_tab();
+        assert_eq!(state.tabs.len(), 2);
+        assert!(state.active_tab().unwrap().is_new_tab);
+
+        state.settings.homepage = TextEdit::new("https://home.example");
+        state.set_new_tab_behavior(profile::NewTabBehavior::Homepage);
+        state.open_new_tab();
+        drain(&mut state);
+        assert_eq!(state.tabs.len(), 3);
+        assert_eq!(
+            state.active_tab().map(|t| t.url.as_str()),
+            Some("https://home.example")
+        );
+        assert!(!state.active_tab().unwrap().is_new_tab);
+    }
+
+    #[test]
+    fn new_settings_fields_persist() {
+        let dir = temp_profile_dir("settings-fields");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        state.set_startup_behavior(profile::StartupBehavior::Homepage);
+        state.set_new_tab_behavior(profile::NewTabBehavior::Homepage);
+        state.apply_search_preset(profile::SearchEnginePreset::Brave);
+        state.persist_if_changed();
+
+        let mut restored = State::default();
+        restored.enable_persistence(dir.clone());
+        assert_eq!(
+            restored.settings.startup_behavior,
+            profile::StartupBehavior::Homepage
+        );
+        assert_eq!(
+            restored.settings.new_tab_behavior,
+            profile::NewTabBehavior::Homepage
+        );
+        assert_eq!(
+            restored.settings.search_preset,
+            profile::SearchEnginePreset::Brave
+        );
+        assert_eq!(
+            restored.settings.search_engine_url.text,
+            "https://search.brave.com/search?q={}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
