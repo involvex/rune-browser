@@ -433,7 +433,7 @@ fn extensions_section(s: &State, k: &Kit) -> El {
     let mut body = section_col("settings-section-extensions")
         .child(text("Extensions").font(FONT_TITLE).color(k.c.text_base))
         .child(
-            text("Content scripts and toolbar actions run in the page. Only install folders you trust. Scripts can read and change matching pages. There is no remote auto-update.")
+            text("Content scripts and toolbar actions run in the page. Only install folders you trust. Scripts can read and change matching pages. There is no remote auto-update. Chrome MV2/MV3 folders load content scripts only; background, toolbar actions, and chrome.* APIs are not loaded.")
                 .font(FONT_UI)
                 .color(k.c.text_muted)
                 .key("settings-ext-warning"),
@@ -462,11 +462,12 @@ fn extensions_section(s: &State, k: &Kit) -> El {
             let rules = s.extension_rule_summary(item);
             let actions = s.extension_action_summary(item);
             let hash = s.extension_hash_summary(item);
+            let source = s.extension_source_summary(item);
             list = list.child(
                 ListRow::new(item.name.clone())
                     .key(format!("settings-ext-{index}"))
                     .description(format!(
-                        "{} · {} · {state} · {perms} · {rules} · {actions} · {hash}",
+                        "{} · {} · {state} · {perms} · {rules} · {actions} · {hash} · {source}",
                         item.version, item.install_path
                     ))
                     .leading(
@@ -513,7 +514,7 @@ fn extensions_section(s: &State, k: &Kit) -> El {
 
     body = body
         .child(
-            text("Install from a local folder or .rune-ext.zip")
+            text("Install a Rune folder, a Chrome manifest.json folder, or a .rune-ext.zip")
                 .font(FONT_UI)
                 .color(k.c.text_muted),
         )

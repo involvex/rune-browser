@@ -38,6 +38,12 @@ pub struct StoredExtension {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub source_hash: Option<String>,
+    /// `Rune`, `Chrome MV2`, or `Chrome MV3` (empty on legacy profiles).
+    #[serde(default)]
+    pub manifest_origin: String,
+    /// Unsupported Chrome-manifest parts that were not loaded.
+    #[serde(default)]
+    pub load_warnings: Vec<String>,
 }
 
 /// Chrome palette. `system` follows the OS appearance.
@@ -496,6 +502,8 @@ mod tests {
         let parsed_ext: Profile = serde_json::from_str(legacy_ext).expect("legacy extension");
         assert_eq!(parsed_ext.extensions.len(), 1);
         assert!(parsed_ext.extensions[0].source_hash.is_none());
+        assert!(parsed_ext.extensions[0].manifest_origin.is_empty());
+        assert!(parsed_ext.extensions[0].load_warnings.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

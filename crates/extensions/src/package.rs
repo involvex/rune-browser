@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::chrome::CHROME_MANIFEST_NAME;
 use crate::manifest::{LoadedExtension, Manifest, is_safe_relative_path, load_from_dir};
 
 const MANIFEST_NAME: &str = "rune-extension.json";
@@ -17,9 +18,11 @@ const MANIFEST_NAME: &str = "rune-extension.json";
 ///
 /// Paths are hashed in sorted `/`-normalized order so a folder install and a
 /// `.rune-ext.zip` import of the same files produce the same `sha256:<hex>`.
+/// The manifest path follows the install origin (`rune-extension.json`, or
+/// `manifest.json` for a Chrome subset install).
 pub fn extension_content_hash(dir: &Path, manifest: &Manifest) -> Result<String, String> {
     let mut hasher = Sha256::new();
-    for rel in hashed_paths(manifest)? {
+    for rel in hashed_paths(dir, manifest)? {
         hasher.update(rel.as_bytes());
         hasher.update([0]);
         let bytes = fs::read(dir.join(&rel)).map_err(|err| err.to_string())?;
@@ -40,7 +43,7 @@ pub fn package_extension_dir(src: &Path, dest_zip: &Path) -> Result<String, Stri
     let file = File::create(dest_zip).map_err(|err| err.to_string())?;
     let mut zip = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    for rel in hashed_paths(&loaded.manifest)? {
+    for rel in hashed_paths(src, &loaded.manifest)? {
         let bytes = fs::read(src.join(&rel)).map_err(|err| err.to_string())?;
         zip.start_file(&rel, options)
             .map_err(|err| err.to_string())?;
@@ -96,9 +99,21 @@ pub fn import_extension_zip(
     Ok((loaded, hash))
 }
 
-fn hashed_paths(manifest: &Manifest) -> Result<BTreeSet<String>, String> {
+/// Manifest file present in `dir`, falling back to the manifest's origin
+/// when neither file exists (the read then reports the missing file).
+fn manifest_file_name_for(dir: &Path, manifest: &Manifest) -> String {
+    if dir.join(MANIFEST_NAME).is_file() {
+        MANIFEST_NAME.to_string()
+    } else if dir.join(CHROME_MANIFEST_NAME).is_file() {
+        CHROME_MANIFEST_NAME.to_string()
+    } else {
+        manifest.origin.manifest_file_name().to_string()
+    }
+}
+
+fn hashed_paths(dir: &Path, manifest: &Manifest) -> Result<BTreeSet<String>, String> {
     let mut paths = BTreeSet::new();
-    paths.insert(MANIFEST_NAME.to_string());
+    paths.insert(manifest_file_name_for(dir, manifest));
     for script in &manifest.content_scripts {
         for rel in script.js.iter().chain(script.css.iter()) {
             paths.insert(normalize_asset(rel)?);
@@ -175,6 +190,26 @@ mod tests {
             extension_content_hash(&src, &original.manifest).expect("hash")
         );
         assert!(packed.starts_with("sha256:"));
+        let _ = fs::remove_file(&zip_path);
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn chrome_package_import_roundtrip_matches_hash() {
+        let src = fixture("chrome-mv3");
+        let zip_path = temp_dir("chrome-roundtrip").with_extension("rune-ext.zip");
+        let dest = temp_dir("chrome-roundtrip-dest");
+        let packed = package_extension_dir(&src, &zip_path).expect("package chrome");
+        let (loaded, imported) = import_extension_zip(&zip_path, &dest).expect("import chrome");
+        let original = load_from_dir(&src).expect("source chrome");
+        assert_eq!(
+            loaded.manifest.origin,
+            crate::manifest::ManifestOrigin::ChromeMv3
+        );
+        assert_eq!(loaded.manifest, original.manifest);
+        assert_eq!(packed, imported);
+        assert!(dest.join("manifest.json").is_file());
+        assert!(!dest.join("rune-extension.json").exists());
         let _ = fs::remove_file(&zip_path);
         let _ = fs::remove_dir_all(&dest);
     }
