@@ -1,0 +1,13 @@
+{
+  "name": "Hide Element",
+  "version": "1.0.0",
+  "permissions": [],
+  "content_scripts": [
+    {
+      "matches": ["https://example.com/*", "https://*.example.com/*"],
+      "css": ["hide.css"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

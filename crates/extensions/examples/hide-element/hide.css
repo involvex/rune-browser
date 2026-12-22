@@ -1,0 +1,4 @@
+.rune-hide-me,
+[data-rune-hide] {
+  display: none !important;
+}

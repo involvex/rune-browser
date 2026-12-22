@@ -1,6 +1,6 @@
 # rune-browser
 
-A light Rune desktop browser with tabbed WebView2 pages, HTML5 video, ad blocking, history, and bookmarks. Settings are sectioned: homepage, startup, new-tab, search presets, theme, privacy, data tools, and filter lists. Settings, open tabs, history, bookmarks, and list subscriptions persist in the local app-state folder. The engine can evaluate page script and receive `window.chrome.webview.postMessage` payloads. Android is not supported on the current Rune pin.
+A light Rune desktop browser with tabbed WebView2 pages, HTML5 video, ad blocking, history, and bookmarks. Settings are sectioned: homepage, startup, new-tab, search presets, theme, privacy, data tools, filter lists, and first-party content-script extensions. Settings, open tabs, history, bookmarks, list subscriptions, and installed extensions persist in the local app-state folder. The engine can evaluate page script and receive `window.chrome.webview.postMessage` payloads. Android is not supported on the current Rune pin.
 
 ## Develop (desktop)
 
@@ -15,6 +15,7 @@ Edit `crates/app/src/view.rs` and `crates/app/src/ui/` for live updates. Struct/
 ```sh
 rune check
 cargo test -p rune-adblock
+cargo test -p rune-extensions
 cargo test -p app
 ```
 

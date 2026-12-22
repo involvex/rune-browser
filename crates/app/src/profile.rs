@@ -21,6 +21,21 @@ pub struct Profile {
     pub bookmarks: Vec<Bookmark>,
     #[serde(default)]
     pub filter_lists: Vec<StoredFilterList>,
+    #[serde(default)]
+    pub extensions: Vec<StoredExtension>,
+}
+
+/// Installed content-script extension recorded in `profile.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredExtension {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub enabled: bool,
+    pub install_path: String,
+    #[serde(default)]
+    pub permissions: Vec<String>,
 }
 
 /// Chrome palette. `system` follows the OS appearance.
@@ -457,6 +472,7 @@ mod tests {
                 created_at_ms: 11,
             }],
             filter_lists: default_filter_lists(),
+            extensions: Vec::new(),
         };
         save_profile(&dir, &profile).expect("save");
         let loaded = load_profile(&dir).expect("load");
@@ -473,6 +489,7 @@ mod tests {
             parsed.settings.search_preset,
             SearchEnginePreset::DuckDuckGo
         );
+        assert!(parsed.extensions.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

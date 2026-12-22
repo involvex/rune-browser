@@ -14,8 +14,8 @@ use engine::{BrowserEngine, EngineCommand, EngineEvent, MockEngine, TabId};
 use rune::{AppSpec, Key, KeyEvent, NativeView, TextEdit, Tx, Waker};
 
 pub use profile::{
-    Bookmark, HistoryEntry, NewTabBehavior, SearchEnginePreset, StartupBehavior, StoredFilterList,
-    default_profile_dir,
+    Bookmark, HistoryEntry, NewTabBehavior, SearchEnginePreset, StartupBehavior, StoredExtension,
+    StoredFilterList, default_profile_dir,
 };
 pub use ui::TITLEBAR_H;
 pub use view::view;
@@ -40,6 +40,7 @@ pub enum SettingsSection {
     Privacy,
     Data,
     Advanced,
+    Extensions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +142,12 @@ pub struct State {
     filter_errors: Vec<(String, String)>,
     /// Page-to-host messages drained from the engine (`tab id`, JSON payload).
     pub web_messages: Vec<(u64, String)>,
+    pub extensions: Vec<StoredExtension>,
+    pub extension_draft: TextEdit,
+    pub extension_error: Option<String>,
+    pub extension_confirm_install: bool,
+    injected_urls: Vec<(u64, String)>,
+    pending_inject: Vec<(u64, String)>,
 }
 
 impl Default for State {
@@ -188,6 +195,12 @@ impl State {
             filter_refresh: None,
             filter_errors: Vec::new(),
             web_messages: Vec::new(),
+            extensions: Vec::new(),
+            extension_draft: TextEdit::new(""),
+            extension_error: None,
+            extension_confirm_install: false,
+            injected_urls: Vec::new(),
+            pending_inject: Vec::new(),
         };
         state.settings.adblock_enabled = state.adblocker.enabled();
         state.settings.block_cosmetic = state.adblocker.cosmetic_enabled();
@@ -790,6 +803,7 @@ impl State {
         self.history = saved.history;
         self.bookmarks = saved.bookmarks;
         self.filter_lists = profile::normalize_filter_lists(saved.filter_lists);
+        self.extensions = saved.extensions;
         match self.settings.startup_behavior {
             profile::StartupBehavior::RestoreTabs => self.restore_session(saved.session),
             profile::StartupBehavior::Homepage => self.open_startup_homepage(),
@@ -896,6 +910,7 @@ impl State {
             history: self.history.clone(),
             bookmarks: self.bookmarks.clone(),
             filter_lists: self.filter_lists.clone(),
+            extensions: self.extensions.clone(),
         }
     }
 
@@ -1007,6 +1022,7 @@ impl State {
                     if record {
                         self.record_visit(&url, &title);
                     }
+                    self.queue_extension_inject(tab, &url);
                 }
                 EngineEvent::TitleChanged { tab, title } => {
                     let url = self
@@ -1025,6 +1041,11 @@ impl State {
                 EngineEvent::LoadingChanged { tab, loading } => {
                     if let Some(state) = self.tab_mut(tab) {
                         state.loading = loading;
+                    }
+                    if loading {
+                        self.injected_urls.retain(|(id, _)| *id != tab.0);
+                    } else {
+                        self.flush_pending_inject(tab);
                     }
                 }
                 EngineEvent::ProgressChanged { tab, progress } => {
@@ -1057,6 +1078,7 @@ impl State {
                     self.engine_error = Some(message);
                 }
                 EngineEvent::WebMessage { tab, json } => {
+                    self.handle_extension_message(&json);
                     self.web_messages.push((tab.0, json));
                 }
             }
@@ -1065,6 +1087,216 @@ impl State {
 
     fn tab_mut(&mut self, id: TabId) -> Option<&mut TabState> {
         self.tabs.iter_mut().find(|t| t.id == id.0)
+    }
+
+    pub fn install_extension_from_draft(&mut self) {
+        let path = self.extension_draft.text.trim().to_string();
+        if !self.extension_confirm_install {
+            self.extension_error = None;
+            if path.is_empty() {
+                self.extension_error = Some("Enter a local extension folder.".into());
+                return;
+            }
+            if !extensions::is_local_install_path(&path) {
+                self.extension_error =
+                    Some("Install from a local folder. Remote URLs are not allowed.".into());
+                return;
+            }
+            self.extension_confirm_install = true;
+            return;
+        }
+        if self.install_extension_from_path(&path) {
+            self.extension_draft = TextEdit::new("");
+            self.extension_confirm_install = false;
+        }
+    }
+
+    pub fn cancel_extension_install(&mut self) {
+        self.extension_confirm_install = false;
+    }
+
+    pub fn install_extension_from_path(&mut self, path: &str) -> bool {
+        self.extension_error = None;
+        let path = path.trim();
+        if !extensions::is_local_install_path(path) {
+            self.extension_error =
+                Some("Install from a local folder. Remote URLs are not allowed.".into());
+            return false;
+        }
+        let src = PathBuf::from(path);
+        let loaded = match extensions::load_from_dir(&src) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                self.extension_error = Some(err);
+                return false;
+            }
+        };
+        let id = extensions::extension_id(&loaded.manifest.name, path);
+        if self.extensions.iter().any(|item| item.id == id) {
+            self.extension_error = Some("That extension is already installed.".into());
+            return false;
+        }
+        let install_path = if let Some(profile_dir) = self.profile_dir.clone() {
+            let dest = extensions::profile_extension_dir(&profile_dir, &id);
+            match extensions::copy_extension_dir(&src, &dest) {
+                Ok(_) => dest.to_string_lossy().into_owned(),
+                Err(err) => {
+                    self.extension_error = Some(err);
+                    return false;
+                }
+            }
+        } else {
+            src.to_string_lossy().into_owned()
+        };
+        self.extensions.push(StoredExtension {
+            id,
+            name: loaded.manifest.name,
+            version: loaded.manifest.version,
+            enabled: false,
+            install_path,
+            permissions: loaded.manifest.permissions,
+        });
+        self.persist_if_changed();
+        true
+    }
+
+    pub fn toggle_extension(&mut self, id: &str) {
+        let Some(item) = self.extensions.iter_mut().find(|item| item.id == id) else {
+            return;
+        };
+        item.enabled = !item.enabled;
+        self.persist_if_changed();
+    }
+
+    pub fn remove_extension(&mut self, id: &str) {
+        let before = self.extensions.len();
+        self.extensions.retain(|item| item.id != id);
+        if self.extensions.len() == before {
+            return;
+        }
+        if let Some(dir) = self.profile_dir.clone() {
+            let _ = std::fs::remove_dir_all(extensions::profile_extension_dir(&dir, id));
+        }
+        self.persist_if_changed();
+    }
+
+    pub fn reset_extension_storage(&mut self, id: &str) {
+        let Some(dir) = self.profile_dir.clone() else {
+            return;
+        };
+        if let Err(err) = extensions::reset_storage(&dir, id) {
+            self.extension_error = Some(err);
+        }
+    }
+
+    fn queue_extension_inject(&mut self, tab: TabId, url: &str) {
+        if url.is_empty() || url == "about:blank" {
+            return;
+        }
+        let loading = self
+            .tabs
+            .iter()
+            .find(|item| item.id == tab.0)
+            .map(|item| item.loading)
+            .unwrap_or(false);
+        if loading {
+            self.pending_inject.retain(|(id, _)| *id != tab.0);
+            self.pending_inject.push((tab.0, url.to_string()));
+            return;
+        }
+        self.inject_extensions(tab, url);
+    }
+
+    fn flush_pending_inject(&mut self, tab: TabId) {
+        let url = self
+            .pending_inject
+            .iter()
+            .find(|(id, _)| *id == tab.0)
+            .map(|(_, url)| url.clone())
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .find(|item| item.id == tab.0)
+                    .map(|item| item.url.clone())
+            })
+            .unwrap_or_default();
+        self.pending_inject.retain(|(id, _)| *id != tab.0);
+        if !url.is_empty() {
+            self.inject_extensions(tab, &url);
+        }
+    }
+
+    fn inject_extensions(&mut self, tab: TabId, url: &str) {
+        if self
+            .injected_urls
+            .iter()
+            .any(|(id, seen)| *id == tab.0 && seen == url)
+        {
+            return;
+        }
+        let scripts = self.extension_scripts_for(url);
+        if scripts.is_empty() {
+            return;
+        }
+        self.injected_urls.retain(|(id, _)| *id != tab.0);
+        self.injected_urls.push((tab.0, url.to_string()));
+        for script in scripts {
+            self.engine
+                .send(EngineCommand::ExecuteScript { tab, script });
+        }
+    }
+
+    fn extension_scripts_for(&self, url: &str) -> Vec<String> {
+        let mut ready = Vec::new();
+        for item in self.extensions.iter().filter(|item| item.enabled) {
+            let Ok(loaded) = extensions::load_from_dir(PathBuf::from(&item.install_path).as_path())
+            else {
+                continue;
+            };
+            let allow_storage = item.enabled
+                && item
+                    .permissions
+                    .iter()
+                    .any(|perm| perm.eq_ignore_ascii_case("storage"));
+            let storage = if allow_storage {
+                self.profile_dir
+                    .as_ref()
+                    .map(|dir| extensions::load_storage(dir, &item.id))
+                    .unwrap_or_else(|| "{}".into())
+            } else {
+                "{}".into()
+            };
+            ready.push(extensions::injectable_from_loaded(
+                item.id.clone(),
+                loaded,
+                storage,
+                allow_storage,
+            ));
+        }
+        extensions::scripts_for_url(url, &ready)
+    }
+
+    fn handle_extension_message(&mut self, json: &str) {
+        let Some(extensions::BridgeCall::StorageSet { id, data }) =
+            extensions::parse_bridge_message(json)
+        else {
+            return;
+        };
+        let Some(item) = self.extensions.iter().find(|item| item.id == id) else {
+            return;
+        };
+        if !item.enabled
+            || !item
+                .permissions
+                .iter()
+                .any(|perm| perm.eq_ignore_ascii_case("storage"))
+        {
+            return;
+        }
+        let Some(dir) = self.profile_dir.clone() else {
+            return;
+        };
+        let _ = extensions::save_storage(&dir, &id, &data.to_string());
     }
 }
 
@@ -1527,6 +1759,7 @@ mod tests {
         assert!(rt.find("settings-nav-privacy").is_some());
         assert!(rt.find("settings-nav-data").is_some());
         assert!(rt.find("settings-nav-advanced").is_some());
+        assert!(rt.find("settings-nav-extensions").is_some());
         assert!(rt.find("settings-home").is_some());
         assert!(rt.find("settings-search").is_some());
         assert!(rt.find("settings-new-tab").is_some());
@@ -1753,5 +1986,84 @@ mod tests {
             json: r#"{"ok":true}"#.into(),
         }]);
         assert_eq!(state.web_messages, vec![(tab.0, r#"{"ok":true}"#.into())]);
+    }
+
+    fn hello_world_dir() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("extensions")
+            .join("examples")
+            .join("hello-world")
+    }
+
+    #[test]
+    fn extensions_install_toggle_inject_and_persist() {
+        let dir = temp_profile_dir("extensions");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        assert!(!state.install_extension_from_path("https://example.com/ext"));
+        assert_eq!(
+            state.extension_error.as_deref(),
+            Some("Install from a local folder. Remote URLs are not allowed.")
+        );
+        let path = hello_world_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        assert_eq!(state.extensions.len(), 1);
+        assert!(!state.extensions[0].enabled);
+        let id = state.extensions[0].id.clone();
+        state.navigate_active("https://example.com/docs".into());
+        drain(&mut state);
+        state.toggle_extension(&id);
+        assert!(state.extensions[0].enabled);
+        state.navigate_active("https://example.com/again".into());
+        drain(&mut state);
+        state.persist_if_changed();
+
+        let mut restored = State::default();
+        restored.enable_persistence(dir.clone());
+        assert_eq!(restored.extensions.len(), 1);
+        assert!(restored.extensions[0].enabled);
+        restored.reset_extension_storage(&id);
+        restored.remove_extension(&id);
+        assert!(restored.extensions.is_empty());
+
+        restored.pane = SidebarPane::Settings;
+        restored.set_settings_section(SettingsSection::Extensions);
+        let mut rt = Runtime::new(restored, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-nav-extensions").is_some());
+        assert!(rt.find("settings-ext-warning").is_some());
+        assert!(rt.find("settings-ext-empty").is_some());
+        assert!(rt.find("settings-ext-path").is_some());
+        assert!(rt.find("settings-ext-install").is_some());
+        assert!(rt.find("settings-ext-error").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enabled_extension_injects_after_navigation() {
+        let mut state = State::default();
+        let path = hello_world_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        let id = state.extensions[0].id.clone();
+        state.toggle_extension(&id);
+        state.navigate_active("https://example.com/hello".into());
+        drain(&mut state);
+        assert!(state.engine_error.is_none());
+        assert!(state.active_tab().is_some());
+    }
+
+    #[test]
+    fn extensions_section_lists_installed_row() {
+        let mut state = State::default();
+        let path = hello_world_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        state.pane = SidebarPane::Settings;
+        state.set_settings_section(SettingsSection::Extensions);
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-ext-0").is_some());
+        assert!(rt.find("settings-ext-toggle-0").is_some());
+        assert!(rt.find("settings-ext-error").is_some());
     }
 }
