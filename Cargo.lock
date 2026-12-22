@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "engine",
  "rune",
@@ -114,7 +114,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "app",
  "engine",
@@ -141,7 +141,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "raw-window-handle",
  "rune",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "rune-adblock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "adblock",
  "ureq",
