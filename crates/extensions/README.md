@@ -20,7 +20,7 @@ hello-world/
 - `version` (required)
 - `permissions` (optional). `storage` and `tabs` stay off until the user enables the extension.
 - `content_scripts` (optional). Each entry needs at least one `matches` pattern and a `js` and/or `css` file. `run_at` is `document_start`, `document_end`, or `document_idle` (default). Scripts inject with `ExecuteScript` after navigation.
-- `request_rules` (optional). `block` and `allow` are host names such as `ads.example`. Empty `matches` or `<all_urls>` stay global. Host-scoped `matches` compile to ad-block `$domain=` filters for that host and its subdomains. Scheme and path detail degrade to host.
+- `request_rules` (optional). `block` and `allow` are host names such as `ads.example`; a request to the host or a subdomain of it is in scope. Empty `matches` or `<all_urls>` stay global. Patterns are honored in full — scheme, path, and exact host vs `*.` wildcard. Only all-schemes/all-paths wildcard-host patterns (`*://*.example.com/*`) compile to ad-block `$domain=` filters; patterns with a specific scheme, path, or exact host are checked against the full initiator URL at request time. An applicable `allow` wins over an applicable `block`.
 - `actions` (optional). Each action needs a `title`, at least one `matches` pattern, and a `js` file. Matching actions appear in the toolbar popup when the extension is enabled. Pressing one runs the JS on the active tab. On Windows they also appear in the WebView2 right-click menu for matching pages; selecting one runs the same JS on that tab.
 
 A manifest needs at least one content script, request rule, or action.

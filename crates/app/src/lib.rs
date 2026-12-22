@@ -890,6 +890,22 @@ impl State {
         }
         lists.extend(self.extension_filter_sources());
         self.adblocker.replace_lists(lists);
+        self.adblocker
+            .set_scoped_checker(self.extension_scoped_checker());
+    }
+
+    /// Runtime checker for precise `request_rules` patterns (specific scheme,
+    /// path, or exact host) from enabled extensions. `None` when none apply.
+    fn extension_scoped_checker(&self) -> Option<adblock::ScopedChecker> {
+        let mut rules = Vec::new();
+        for item in self.extensions.iter().filter(|item| item.enabled) {
+            let Ok(loaded) = extensions::load_from_dir(PathBuf::from(&item.install_path).as_path())
+            else {
+                continue;
+            };
+            rules.extend(loaded.manifest.request_rules);
+        }
+        extensions::scoped_checker(&rules)
     }
 
     fn extension_filter_sources(&self) -> Vec<adblock::FilterSource> {
@@ -2495,10 +2511,22 @@ mod tests {
                 )
                 .is_block()
         );
+        // The fixture pattern is https-only; http pages are out of scope.
+        assert!(
+            !state
+                .adblocker
+                .check_request(
+                    "https://scoped.rules.test/pixel",
+                    "http://news.example/story",
+                    "image",
+                    "news.example",
+                )
+                .is_block()
+        );
         assert!(
             state
                 .extension_rule_summary(&state.extensions[0])
-                .contains("scoped.rules.test (on news.example)")
+                .contains("scoped.rules.test (on https://news.example/*)")
         );
     }
 

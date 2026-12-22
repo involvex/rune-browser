@@ -37,6 +37,13 @@ impl BlockDecision {
     }
 }
 
+/// Caller-supplied scoped-rule check, consulted with `(request_url, source_url)`
+/// after the enabled/paused gates and before the compiled filter engine. Return
+/// `Some(Allow)` for an exception, `Some(Block)` for a block, `None` to fall
+/// through to the filter lists. Extensions use this for match patterns ad-block
+/// filter syntax cannot express (initiator scheme/path/exact host).
+pub type ScopedChecker = Arc<dyn Fn(&str, &str) -> Option<BlockDecision> + Send + Sync>;
+
 /// A named filter list that can be loaded into [`AdBlocker`].
 #[derive(Clone, Debug)]
 pub struct FilterSource {
@@ -115,6 +122,7 @@ struct Inner {
     enabled: bool,
     cosmetic: bool,
     paused_hosts: HashSet<String>,
+    scoped_checker: Option<ScopedChecker>,
 }
 
 /// Thread-safe ad blocker used by the WebView request interceptor and the UI.
@@ -141,6 +149,7 @@ impl AdBlocker {
                 enabled: true,
                 cosmetic: true,
                 paused_hosts: HashSet::new(),
+                scoped_checker: None,
             })),
         }
     }
@@ -204,6 +213,14 @@ impl AdBlocker {
         }
     }
 
+    /// Install (or clear, with `None`) the scoped-rule checker consulted by
+    /// [`Self::check_request`] before the compiled filter engine.
+    pub fn set_scoped_checker(&self, checker: Option<ScopedChecker>) {
+        if let Ok(mut g) = self.inner.write() {
+            g.scoped_checker = checker;
+        }
+    }
+
     /// Replace extra lists (beyond the starter list) and rebuild the engine.
     pub fn replace_lists(&self, lists: Vec<FilterSource>) {
         if let Ok(mut g) = self.inner.write() {
@@ -233,6 +250,11 @@ impl AdBlocker {
         };
         if host_paused(&guard.paused_hosts, &page_host) {
             return BlockDecision::Allow;
+        }
+        if let Some(checker) = &guard.scoped_checker
+            && let Some(decision) = checker(url, source_url)
+        {
+            return decision;
         }
         let request_type = map_resource_type(resource_type);
         let Ok(request) = Request::new(url, source_url, request_type, "get") else {
@@ -533,6 +555,86 @@ mod tests {
             "news.example",
         );
         assert_eq!(decision, BlockDecision::Allow);
+    }
+
+    #[test]
+    fn scoped_checker_precedes_lists_and_clears() {
+        let blocker = AdBlocker::with_starter();
+        let blocked_url = "https://ads.scoped.test/pixel";
+        let source = "https://news.example/story";
+        assert!(
+            !blocker
+                .check_request(blocked_url, source, "image", "news.example")
+                .is_block()
+        );
+
+        blocker.set_scoped_checker(Some(Arc::new(|url: &str, source: &str| {
+            if url == "https://ads.scoped.test/pixel" && source == "https://news.example/story" {
+                Some(BlockDecision::Block {
+                    rule: Some("scoped:test".into()),
+                })
+            } else {
+                None
+            }
+        })));
+        assert!(
+            blocker
+                .check_request(blocked_url, source, "image", "news.example")
+                .is_block()
+        );
+        assert!(
+            !blocker
+                .check_request(
+                    blocked_url,
+                    "https://shop.example/",
+                    "image",
+                    "shop.example"
+                )
+                .is_block()
+        );
+
+        // An Allow from the checker overrides a starter-list block.
+        blocker.set_scoped_checker(Some(Arc::new(|_url: &str, _source: &str| {
+            Some(BlockDecision::Allow)
+        })));
+        assert_eq!(
+            blocker.check_request(
+                "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+                source,
+                "script",
+                "news.example",
+            ),
+            BlockDecision::Allow
+        );
+
+        // Paused hosts still bypass the checker.
+        blocker.set_paused("news.example", true);
+        blocker.set_scoped_checker(Some(Arc::new(|_url: &str, _source: &str| {
+            Some(BlockDecision::Block { rule: None })
+        })));
+        assert!(
+            !blocker
+                .check_request(blocked_url, source, "image", "news.example")
+                .is_block()
+        );
+        blocker.set_paused("news.example", false);
+
+        blocker.set_scoped_checker(None);
+        assert!(
+            !blocker
+                .check_request(blocked_url, source, "image", "news.example")
+                .is_block()
+        );
+        assert!(
+            blocker
+                .check_request(
+                    "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+                    source,
+                    "script",
+                    "news.example",
+                )
+                .is_block()
+        );
     }
 
     #[test]

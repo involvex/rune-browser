@@ -25,8 +25,9 @@ pub use manifest::{
 pub use matches::{url_matches, url_matches_any};
 pub use package::{extension_content_hash, import_extension_zip, package_extension_dir};
 pub use rules::{
-    filter_source_for_manifest, filter_source_for_rules, normalize_rule_host, rule_count,
-    rules_apply_to_url, rules_summary, validate_request_rules,
+    filter_source_for_manifest, filter_source_for_rules, normalize_rule_host,
+    precise_request_rules, rule_count, rules_apply_to_url, rules_summary, scoped_checker,
+    validate_request_rules,
 };
 
 /// Copy a validated extension folder into `dest`.
