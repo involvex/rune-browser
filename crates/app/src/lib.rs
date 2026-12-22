@@ -425,6 +425,26 @@ impl State {
             .unwrap_or_else(|| "Hash unavailable".into())
     }
 
+    /// Where the manifest came from and what a Chrome subset install ignored.
+    /// Falls back to re-reading the install folder for legacy profiles that
+    /// predate the stored origin/warnings fields.
+    pub fn extension_source_summary(&self, item: &StoredExtension) -> String {
+        let (origin, warnings) =
+            if !item.manifest_origin.trim().is_empty() || !item.load_warnings.is_empty() {
+                (item.manifest_origin.trim().to_string(), &item.load_warnings)
+            } else {
+                match extensions::load_from_dir(PathBuf::from(&item.install_path).as_path()) {
+                    Ok(loaded) => {
+                        let label = loaded.manifest.origin.label().to_string();
+                        let summary = chrome_source_summary(&label, &loaded.warnings);
+                        return summary;
+                    }
+                    Err(_) => ("Rune".to_string(), &item.load_warnings),
+                }
+            };
+        chrome_source_summary(&origin, warnings)
+    }
+
     pub fn extension_action_summary(&self, item: &StoredExtension) -> String {
         match extensions::load_from_dir(PathBuf::from(&item.install_path).as_path()) {
             Ok(loaded) if loaded.manifest.actions.is_empty() => "No actions".into(),
@@ -1391,6 +1411,8 @@ impl State {
             install_path,
             permissions: loaded.manifest.permissions,
             source_hash,
+            manifest_origin: loaded.manifest.origin.label().to_string(),
+            load_warnings: loaded.warnings.clone(),
         });
         self.rebuild_blocker();
         self.persist_if_changed();
@@ -1718,6 +1740,21 @@ pub fn desktop_spec() -> AppSpec<State> {
         min_size: Some((800.0, 560.0)),
         ..AppSpec::new(TITLE, (1100.0, 740.0), State::default, view::view)
     }
+}
+
+/// `Rune extension`, or `Chrome MV3 (content scripts only)` plus any
+/// unsupported parts that were ignored at load time.
+fn chrome_source_summary(origin: &str, warnings: &[String]) -> String {
+    let label = if origin.is_empty() { "Rune" } else { origin };
+    let mut summary = if label == "Rune" {
+        "Rune extension".to_string()
+    } else {
+        format!("{label} (content scripts only)")
+    };
+    if !warnings.is_empty() {
+        summary.push_str(&format!(" · {}", warnings.join("; ")));
+    }
+    summary
 }
 
 fn is_extension_zip(path: &Path) -> bool {
@@ -2301,6 +2338,14 @@ mod tests {
             .join("hello-world")
     }
 
+    fn chrome_mv3_dir() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("extensions")
+            .join("examples")
+            .join("chrome-mv3")
+    }
+
     #[test]
     fn extensions_install_toggle_inject_and_persist() {
         let dir = temp_profile_dir("extensions");
@@ -2356,6 +2401,93 @@ mod tests {
         drain(&mut state);
         assert!(state.engine_error.is_none());
         assert!(state.active_tab().is_some());
+    }
+
+    #[test]
+    fn chrome_mv3_installs_disabled_and_injects_only_content_scripts() {
+        let dir = temp_profile_dir("chrome-mv3");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        let path = chrome_mv3_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        assert_eq!(state.extensions.len(), 1);
+        let item = state.extensions[0].clone();
+        assert!(
+            !item.enabled,
+            "Chrome installs start disabled like Rune ones"
+        );
+        assert_eq!(item.manifest_origin, "Chrome MV3");
+        assert!(item.load_warnings.is_empty());
+        assert!(item.permissions.iter().any(|p| p == "storage"));
+        assert!(
+            item.source_hash
+                .as_deref()
+                .is_some_and(|hash| hash.starts_with("sha256:")),
+            "{item:?}"
+        );
+        let summary = state.extension_source_summary(&item);
+        assert!(
+            summary.contains("Chrome MV3 (content scripts only)"),
+            "{summary}"
+        );
+
+        // Disabled: nothing injects. Enabled: matching page injects, excluded page does not.
+        assert!(
+            state
+                .extension_scripts_for("https://example.com/page")
+                .is_empty()
+        );
+        let id = item.id.clone();
+        state.toggle_extension(&id);
+        let scripts = state.extension_scripts_for("https://example.com/page");
+        assert!(
+            scripts.iter().any(|s| s.contains("data-rune-chrome-mv3")),
+            "{scripts:?}"
+        );
+        assert!(
+            state
+                .extension_scripts_for("https://example.com/admin/panel")
+                .is_empty()
+        );
+
+        // The copied install keeps manifest.json (no rune-extension.json),
+        // and export re-packages it as a loadable .rune-ext.zip.
+        let installed = std::path::PathBuf::from(&item.install_path);
+        assert!(installed.join("manifest.json").is_file());
+        assert!(state.export_extension(&id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chrome_unsupported_features_are_stored_as_load_warnings() {
+        let src = temp_profile_dir("chrome-warnings-src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Warn MV3","version":"1.0.0","background":{"service_worker":"sw.js"},"action":{"default_popup":"popup.html"},"content_scripts":[{"matches":["https://example.com/*"],"js":["content.js"]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(src.join("content.js"), "window.__warn=1;").unwrap();
+        let mut state = State::default();
+        assert!(state.install_extension_from_path(src.to_str().unwrap()));
+        let item = state.extensions[0].clone();
+        assert_eq!(item.manifest_origin, "Chrome MV3");
+        assert!(
+            item.load_warnings
+                .iter()
+                .any(|w| w.contains("\"background\"")),
+            "{:?}",
+            item.load_warnings
+        );
+        assert!(
+            item.load_warnings.iter().any(|w| w.contains("\"action\"")),
+            "{:?}",
+            item.load_warnings
+        );
+        let summary = state.extension_source_summary(&item);
+        assert!(summary.contains("background"), "{summary}");
+        assert!(summary.contains("content scripts only"), "{summary}");
+        let _ = std::fs::remove_dir_all(&src);
     }
 
     #[test]

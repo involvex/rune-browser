@@ -15,11 +15,46 @@ pub enum RunAt {
     DocumentIdle,
 }
 
+/// Where a manifest came from. Runtime provenance only: never serialized
+/// into `rune-extension.json`, so a first-party manifest stays byte-stable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ManifestOrigin {
+    #[default]
+    Rune,
+    ChromeMv2,
+    ChromeMv3,
+}
+
+impl ManifestOrigin {
+    /// Manifest file name inside an install folder or package.
+    pub fn manifest_file_name(&self) -> &'static str {
+        match self {
+            ManifestOrigin::Rune => "rune-extension.json",
+            ManifestOrigin::ChromeMv2 | ManifestOrigin::ChromeMv3 => "manifest.json",
+        }
+    }
+
+    /// Short label for Settings (`Rune`, `Chrome MV2`, `Chrome MV3`).
+    pub fn label(&self) -> &'static str {
+        match self {
+            ManifestOrigin::Rune => "Rune",
+            ManifestOrigin::ChromeMv2 => "Chrome MV2",
+            ManifestOrigin::ChromeMv3 => "Chrome MV3",
+        }
+    }
+
+    pub fn is_chrome(&self) -> bool {
+        !matches!(self, ManifestOrigin::Rune)
+    }
+}
+
 /// One content-script entry in the manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentScript {
     #[serde(default)]
     pub matches: Vec<String>,
+    #[serde(default)]
+    pub exclude_matches: Vec<String>,
     #[serde(default)]
     pub js: Vec<String>,
     #[serde(default)]
@@ -63,6 +98,11 @@ pub struct Manifest {
     pub request_rules: Vec<RequestRule>,
     #[serde(default)]
     pub actions: Vec<ContextAction>,
+    /// Provenance of the source manifest. Skipped in serde so first-party
+    /// manifests keep their existing shape; Chrome manifests set it when
+    /// the best-effort subset loader converts them.
+    #[serde(default, skip)]
+    pub origin: ManifestOrigin,
 }
 
 /// Manifest loaded from an install folder.
@@ -70,6 +110,9 @@ pub struct Manifest {
 pub struct LoadedExtension {
     pub root: PathBuf,
     pub manifest: Manifest,
+    /// Short notes about parts of a Chrome manifest that were not loaded
+    /// (empty for first-party `rune-extension.json` installs).
+    pub warnings: Vec<String>,
 }
 
 /// Permissions that stay off until the user enables the extension.
@@ -139,6 +182,13 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
         if script.matches.is_empty() {
             return Err("Each content script needs at least one match pattern.".into());
         }
+        if script
+            .exclude_matches
+            .iter()
+            .any(|pattern| pattern.trim().is_empty())
+        {
+            return Err("Content-script exclude pattern is empty.".into());
+        }
         if script.js.is_empty() && script.css.is_empty() {
             return Err("Each content script needs a js or css file.".into());
         }
@@ -171,10 +221,25 @@ pub fn load_from_dir(dir: &Path) -> Result<LoadedExtension, String> {
     if !dir.is_dir() {
         return Err("Install path must be a local folder.".into());
     }
-    let manifest_path = dir.join("rune-extension.json");
-    let text = fs::read_to_string(&manifest_path)
-        .map_err(|_| "Folder is missing rune-extension.json.".to_string())?;
-    let manifest = parse_manifest(&text)?;
+    // First-party manifest wins when both are present; a Chrome
+    // `manifest.json` is loaded through the best-effort content-script
+    // subset loader (see `crate::chrome`).
+    let rune_path = dir.join("rune-extension.json");
+    let chrome_path = dir.join(crate::chrome::CHROME_MANIFEST_NAME);
+    let (manifest, warnings) = if rune_path.is_file() {
+        let text = fs::read_to_string(&rune_path)
+            .map_err(|_| "Folder is missing rune-extension.json.".to_string())?;
+        (parse_manifest(&text)?, Vec::new())
+    } else if chrome_path.is_file() {
+        let text = fs::read_to_string(&chrome_path)
+            .map_err(|_| "Folder is missing manifest.json.".to_string())?;
+        crate::chrome::parse_chrome_manifest(&text, Some(dir))?
+    } else {
+        return Err(
+            "Folder is missing rune-extension.json (or a Chrome manifest.json with content_scripts)."
+                .into(),
+        );
+    };
     for script in &manifest.content_scripts {
         for rel in script.js.iter().chain(script.css.iter()) {
             require_asset(dir, rel)?;
@@ -188,6 +253,7 @@ pub fn load_from_dir(dir: &Path) -> Result<LoadedExtension, String> {
     Ok(LoadedExtension {
         root: dir.to_path_buf(),
         manifest,
+        warnings,
     })
 }
 
@@ -283,6 +349,23 @@ mod tests {
         assert!(is_safe_relative_path("js/content.js"));
         assert!(!is_safe_relative_path("../secret.js"));
         assert!(is_sensitive_permission("storage"));
+    }
+
+    #[test]
+    fn parse_exclude_matches_and_rejects_empty_pattern() {
+        let ok = parse_manifest(
+            r#"{"name":"Hello","version":"1.0.0","content_scripts":[{"matches":["<all_urls>"],"exclude_matches":["https://example.com/admin*"],"js":["content.js"]}]}"#,
+        )
+        .expect("manifest");
+        assert_eq!(
+            ok.content_scripts[0].exclude_matches,
+            vec!["https://example.com/admin*"]
+        );
+        assert_eq!(ok.origin, ManifestOrigin::Rune);
+        assert!(parse_manifest(
+            r#"{"name":"Hello","version":"1.0.0","content_scripts":[{"matches":["<all_urls>"],"exclude_matches":[""],"js":["content.js"]}]}"#
+        )
+        .is_err());
     }
 
     #[test]

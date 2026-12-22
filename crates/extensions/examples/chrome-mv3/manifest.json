@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Chrome MV3 Example",
+  "version": "1.0.0",
+  "permissions": ["storage"],
+  "host_permissions": ["https://example.com/*"],
+  "content_scripts": [
+    {
+      "matches": ["https://example.com/*"],
+      "exclude_matches": ["https://example.com/admin*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

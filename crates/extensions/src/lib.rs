@@ -1,11 +1,13 @@
 //! First-party Rune content-script extensions.
 //!
-//! Parses `rune-extension.json`, matches page URLs, and bundles CSS/JS for
+//! Parses `rune-extension.json` (and, best-effort, Chrome `manifest.json`
+//! content scripts), matches page URLs, and bundles CSS/JS for
 //! `ExecuteScript` injection. Hosts own install, persistence, and the JS bridge.
 
 #![forbid(unsafe_code)]
 
 mod bundle;
+mod chrome;
 mod manifest;
 mod matches;
 mod package;
@@ -17,8 +19,9 @@ use std::path::{Path, PathBuf};
 pub use bundle::{
     InjectableExtension, action_scripts_for, injectable_from_loaded, scripts_for_url,
 };
+pub use chrome::{CHROME_MANIFEST_NAME, parse_chrome_manifest};
 pub use manifest::{
-    ContentScript, ContextAction, LoadedExtension, Manifest, RequestRule, RunAt,
+    ContentScript, ContextAction, LoadedExtension, Manifest, ManifestOrigin, RequestRule, RunAt,
     SENSITIVE_PERMISSIONS, extension_id, is_local_install_path, is_safe_relative_path,
     is_sensitive_permission, load_from_dir, parse_manifest,
 };
@@ -40,6 +43,7 @@ pub fn copy_extension_dir(src: &Path, dest: &Path) -> Result<LoadedExtension, St
     load_from_dir(dest).map(|copied| LoadedExtension {
         root: copied.root,
         manifest: loaded.manifest,
+        warnings: copied.warnings,
     })
 }
 
@@ -160,6 +164,25 @@ mod tests {
         );
         assert!(scripts.iter().any(|s| s.contains("data-rune-hello")));
         assert!(scripts.iter().any(|s| s.contains("seen")));
+    }
+
+    #[test]
+    fn chrome_mv3_fixture_loads_injects_and_honors_excludes() {
+        let loaded = load_from_dir(&fixture("chrome-mv3")).expect("chrome-mv3");
+        assert_eq!(loaded.manifest.origin, ManifestOrigin::ChromeMv3);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.manifest.permissions, vec!["storage"]);
+        let ready = vec![injectable_from_loaded("chrome", loaded, "{}".into(), true)];
+        let scripts = scripts_for_url("https://example.com/page", &ready);
+        assert!(
+            scripts.iter().any(|s| s.contains("data-rune-chrome-mv3")),
+            "{scripts:?}"
+        );
+        // exclude_matches from the Chrome manifest suppresses injection.
+        let excluded = scripts_for_url("https://example.com/admin/panel", &ready);
+        assert!(excluded.is_empty(), "{excluded:?}");
+        let unmatched = scripts_for_url("https://other.test/page", &ready);
+        assert!(unmatched.is_empty(), "{unmatched:?}");
     }
 
     #[test]

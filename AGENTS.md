@@ -16,7 +16,7 @@
 - `crates/desktop` — thin native binary; injects WebView2 + ad blocker
 - `crates/engine` — `BrowserEngine` trait, `MockEngine`, Windows WebView2 backend (`ExecuteScript` / `WebMessage`)
 - `crates/adblock` — package `rune-adblock`, lib name `adblock`; wraps `adblock-rust`
-- `crates/extensions` — package `rune-extensions`, lib name `extensions`; parses `rune-extension.json`
+- `crates/extensions` — package `rune-extensions`, lib name `extensions`; parses `rune-extension.json` plus the Chrome `manifest.json` content-script subset
 - `.agents/skills` — project agent skills
 
 ## Conventions
@@ -39,7 +39,7 @@
 
 ## Current work
 
-- See `ROADMAP.md`. Extensions E3 (`.rune-ext.zip` packaging, import, hash display, developer docs) shipped. Next work is in `## Later` (optional MV2/MV3 subset loader, Extensions follow-ups). Android spike remains no-go: `NativeView` is an unbacked stub on the current pin and on current Rune `dev`. Extensions are a first-party Rune API, not Chrome MV2/MV3.
+- See `ROADMAP.md`. Extensions E3 (`.rune-ext.zip` packaging, import, hash display, developer docs) and its MV2/MV3 subset-loader follow-up shipped. Next work is in `## Later` (Settings follow-ups, engine-gated). Android spike remains no-go: `NativeView` is an unbacked stub on the current pin and on current Rune `dev`. Extensions are a first-party Rune API, not Chrome MV2/MV3 — the loader only translates `manifest.json` `content_scripts`, with no `chrome.*` shim.
 
 ## Skills
 
@@ -61,4 +61,5 @@
 - E1 extensions install from a local folder (`rune-extension.json`). They start disabled. Scripts inject with `ExecuteScript` after navigation. Per-extension `storage.json` lives under the profile `extensions/<id>/` dir.
 - E2 `request_rules` compile to extra filter sources. Empty matches and `<all_urls>` stay global (`||host^`); `*://*.host/*` patterns compile to `$domain=`. Patterns with a specific scheme, path, or exact host are enforced at request time: `extensions::scoped_checker` installs an `adblock::ScopedChecker` on the shared `AdBlocker` in `rebuild_blocker`, matched against the full initiator URL (allow wins over block). Rebuild the blocker from cached lists plus enabled extensions.
 - Manifest `actions` appear in the toolbar popup when the extension is enabled and the active tab matches. Pressing an action runs its JS with `ExecuteScript` and the same storage prelude as content scripts. Matching enabled actions also appear in the WebView2 native right-click menu (`ContextMenuRequested` on `ICoreWebView2_11`); the app syncs entries with `EngineCommand::SetContextMenuItems` and runs selections from `EngineEvent::ContextMenuItemSelected`.
-- E3 accepts a folder or `.rune-ext.zip`. Import rejects zip-slip names before extraction. The displayed `sha256:` hash covers `rune-extension.json` plus referenced js/css assets in sorted path order, so folder and zip installs of the same files match. Developer docs: `crates/extensions/README.md`.
+- E3 accepts a folder or `.rune-ext.zip`. Import rejects zip-slip names before extraction. The displayed `sha256:` hash covers the manifest file plus referenced js/css assets in sorted path order, so folder and zip installs of the same files match. Developer docs: `crates/extensions/README.md`.
+- MV2/MV3 subset loader (`crates/extensions/src/chrome.rs`): a folder/zip with `manifest.json` and no `rune-extension.json` converts `content_scripts` only (`matches`/`exclude_matches`/`js`/`css`/`run_at`, `__MSG__` name via `default_locale`, non-host permissions; `storage` gates storage). `background`/`action`/`declarative_net_request`/etc. are not loaded — short warnings persist on `LoadedExtension.warnings` -> `StoredExtension.load_warnings` and show in Settings. No `chrome.*` APIs; top-frame page context only. Hash/packaging use the origin manifest file name, so Chrome exports keep `manifest.json`. `exclude_matches` also works in first-party manifests; `rune-extension.json` wins when both exist.

@@ -29,7 +29,10 @@ pub fn scripts_for_url(url: &str, extensions: &[InjectableExtension]) -> Vec<Str
     ] {
         for ext in &ordered {
             for script in &ext.manifest.content_scripts {
-                if script.run_at != run_at || !url_matches_any(url, &script.matches) {
+                if script.run_at != run_at
+                    || !url_matches_any(url, &script.matches)
+                    || url_matches_any(url, &script.exclude_matches)
+                {
                     continue;
                 }
                 out.push(prelude(ext));
