@@ -57,6 +57,14 @@ impl ResourceKind {
     }
 }
 
+/// One custom entry for a tab's native right-click menu. `id` is opaque to the
+/// engine; it comes back in [`EngineEvent::ContextMenuItemSelected`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMenuEntry {
+    pub id: String,
+    pub label: String,
+}
+
 /// Commands the UI sends to a tab or the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineCommand {
@@ -90,6 +98,11 @@ pub enum EngineCommand {
     ExecuteScript {
         tab: TabId,
         script: String,
+    },
+    /// Replace the custom right-click menu entries for `tab`.
+    SetContextMenuItems {
+        tab: TabId,
+        items: Vec<ContextMenuEntry>,
     },
 }
 
@@ -139,6 +152,12 @@ pub enum EngineEvent {
         tab: TabId,
         json: String,
     },
+    /// A custom native context-menu entry was selected. `id` matches the
+    /// [`ContextMenuEntry`] the UI registered for this tab.
+    ContextMenuItemSelected {
+        tab: TabId,
+        id: String,
+    },
 }
 
 /// Platform-agnostic browser backend.
@@ -155,6 +174,10 @@ pub trait BrowserEngine {
     }
     /// Scripts evaluated through [`EngineCommand::ExecuteScript`]. Empty when the backend does not record them.
     fn executed_scripts(&self) -> &[(TabId, String)] {
+        &[]
+    }
+    /// Custom context-menu entries last set for `tab`. Empty when the backend does not record them.
+    fn context_menu_items(&self, _tab: TabId) -> &[ContextMenuEntry] {
         &[]
     }
 }

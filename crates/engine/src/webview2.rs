@@ -13,18 +13,20 @@ use adblock::AdBlocker;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{NativeView, Waker};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
-    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment,
+    ICoreWebView2, ICoreWebView2_11, ICoreWebView2Controller, ICoreWebView2Environment,
+    ICoreWebView2Environment9,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
-    ContainsFullScreenElementChangedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    CustomItemSelectedEventHandler, DocumentTitleChangedEventHandler,
     ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
@@ -32,9 +34,9 @@ use webview2_com::{
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IStream};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
-use crate::{BrowserEngine, EngineCommand, EngineEvent, TabId};
+use crate::{BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, TabId};
 
 struct Shared {
     events: RefCell<Vec<EngineEvent>>,
@@ -43,6 +45,7 @@ struct Shared {
     blocked: RefCell<HashMap<u64, u32>>,
     page_url: RefCell<HashMap<u64, String>>,
     cosmetic_ids: RefCell<HashMap<u64, String>>,
+    context_menus: RefCell<HashMap<u64, Vec<ContextMenuEntry>>>,
 }
 
 impl Shared {
@@ -98,6 +101,7 @@ impl WebView2Engine {
                 blocked: RefCell::new(HashMap::new()),
                 page_url: RefCell::new(HashMap::new()),
                 cosmetic_ids: RefCell::new(HashMap::new()),
+                context_menus: RefCell::new(HashMap::new()),
             }),
             pending_create: Vec::new(),
         })
@@ -409,6 +413,23 @@ impl WebView2Engine {
                     &mut token,
                 )
                 .map_err(|e| e.to_string())?;
+
+            // ContextMenuRequested lives on ICoreWebView2_11; older runtimes skip
+            // custom entries and keep the default menu.
+            if let Ok(webview11) = webview.clone().cast::<ICoreWebView2_11>() {
+                let menu_shared = Rc::clone(&shared);
+                let menu_env = self.env.clone();
+                webview11
+                    .add_ContextMenuRequested(
+                        &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+                            let Some(args) = args else { return Ok(()) };
+                            add_context_menu_items(tab, &args, &menu_env, &menu_shared);
+                            Ok(())
+                        })),
+                        &mut token,
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
         }
         Ok(())
     }
@@ -504,6 +525,7 @@ impl BrowserEngine for WebView2Engine {
                 self.shared.blocked.borrow_mut().remove(&tab.0);
                 self.shared.page_url.borrow_mut().remove(&tab.0);
                 self.shared.cosmetic_ids.borrow_mut().remove(&tab.0);
+                self.shared.context_menus.borrow_mut().remove(&tab.0);
             }
             EngineCommand::FocusTab { tab } => {
                 self.focused = Some(tab);
@@ -524,6 +546,9 @@ impl BrowserEngine for WebView2Engine {
                         live.pending_scripts.push(script);
                     }
                 }
+            }
+            EngineCommand::SetContextMenuItems { tab, items } => {
+                self.shared.context_menus.borrow_mut().insert(tab.0, items);
             }
         }
     }
@@ -623,6 +648,58 @@ fn resize_controller(controller: &ICoreWebView2Controller, view: &NativeView) {
 fn navigate(webview: &ICoreWebView2, url: &str) {
     unsafe {
         let _ = webview.Navigate(&HSTRING::from(url));
+    }
+}
+
+/// Append the tab's registered entries to the native menu being built.
+fn add_context_menu_items(
+    tab: TabId,
+    args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ContextMenuRequestedEventArgs,
+    env: &ICoreWebView2Environment,
+    shared: &Rc<Shared>,
+) {
+    let entries: Vec<ContextMenuEntry> = shared
+        .context_menus
+        .borrow()
+        .get(&tab.0)
+        .cloned()
+        .unwrap_or_default();
+    if entries.is_empty() {
+        return;
+    }
+    unsafe {
+        let Ok(menu_items) = args.MenuItems() else {
+            return;
+        };
+        let Ok(env9) = env.clone().cast::<ICoreWebView2Environment9>() else {
+            return;
+        };
+        let mut count = 0u32;
+        let _ = menu_items.Count(&mut count);
+        for entry in entries {
+            let label = HSTRING::from(entry.label.as_str());
+            let Ok(item) = env9.CreateContextMenuItem(
+                &label,
+                None::<&IStream>,
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+            ) else {
+                continue;
+            };
+            let selected = Rc::clone(shared);
+            let id = entry.id.clone();
+            let handler = CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                selected.push(EngineEvent::ContextMenuItemSelected {
+                    tab,
+                    id: id.clone(),
+                });
+                Ok(())
+            }));
+            let mut token = 0i64;
+            let _ = item.add_CustomItemSelected(&handler, &mut token);
+            if menu_items.InsertValueAtIndex(count, &item).is_ok() {
+                count += 1;
+            }
+        }
     }
 }
 
