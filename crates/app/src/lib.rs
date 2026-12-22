@@ -21,6 +21,37 @@ pub use profile::{
 pub use ui::TITLEBAR_H;
 pub use view::view;
 
+/// Whether this process can offer Windows default-browser registration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DefaultBrowserStatus {
+    /// Headless tests and non-desktop builds.
+    #[default]
+    Unavailable,
+    /// Desktop is running, but HKCU registration is missing.
+    NotRegistered,
+    /// Listed in Default apps; another browser is still the UserChoice handler.
+    Registered,
+    /// HTTP or HTTPS UserChoice ProgId is Rune Browser.
+    Default,
+}
+
+impl DefaultBrowserStatus {
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::Unavailable => {
+                "Default-browser registration is available in the Windows desktop app."
+            }
+            Self::NotRegistered => {
+                "Rune Browser is not registered with Windows yet. Restart the desktop app to register it as a candidate."
+            }
+            Self::Registered => {
+                "Rune Browser is registered. Windows still uses another browser until you pick Rune Browser in Default apps."
+            }
+            Self::Default => "Rune Browser is the default for HTTP or HTTPS.",
+        }
+    }
+}
+
 pub const TITLE: &str = "Rune Browser";
 pub const DEFAULT_HOME: &str = "about:blank";
 pub const DEFAULT_SEARCH: &str = "https://duckduckgo.com/?q={}";
@@ -170,6 +201,10 @@ pub struct State {
     pending_inject: Vec<(u64, String)>,
     /// Native context-menu entry id -> (extension id, action title) for the active tab.
     context_menu_actions: HashMap<String, (String, String)>,
+    pub default_browser_status: DefaultBrowserStatus,
+    pub default_browser_error: Option<String>,
+    default_browser_open: Option<fn() -> Result<(), String>>,
+    default_browser_refresh: Option<fn() -> DefaultBrowserStatus>,
 }
 
 impl Default for State {
@@ -230,6 +265,10 @@ impl State {
             injected_urls: Vec::new(),
             pending_inject: Vec::new(),
             context_menu_actions: HashMap::new(),
+            default_browser_status: DefaultBrowserStatus::Unavailable,
+            default_browser_error: None,
+            default_browser_open: None,
+            default_browser_refresh: None,
         };
         state.settings.adblock_enabled = state.adblocker.enabled();
         state.settings.block_cosmetic = state.adblocker.cosmetic_enabled();
@@ -269,6 +308,55 @@ impl State {
         self.focus_active();
         self.pane = SidebarPane::None;
         self.persist_if_changed();
+    }
+
+    /// Open a URL from the process command line after session restore.
+    pub fn open_launch_url(&mut self, url: String) {
+        let url = url.trim().to_string();
+        if url.is_empty() {
+            return;
+        }
+        let replace_blank = self.tabs.len() == 1
+            && self
+                .active_tab()
+                .is_some_and(|tab| tab.is_new_tab && tab.url.is_empty());
+        if replace_blank {
+            self.navigate_active(url);
+        } else {
+            self.open_tab(Some(url));
+        }
+    }
+
+    pub fn attach_default_browser(
+        &mut self,
+        status: DefaultBrowserStatus,
+        open: fn() -> Result<(), String>,
+        refresh: fn() -> DefaultBrowserStatus,
+    ) {
+        self.default_browser_status = status;
+        self.default_browser_error = None;
+        self.default_browser_open = Some(open);
+        self.default_browser_refresh = Some(refresh);
+    }
+
+    pub fn refresh_default_browser_status(&mut self) {
+        if let Some(refresh) = self.default_browser_refresh {
+            self.default_browser_status = refresh();
+        }
+    }
+
+    pub fn open_default_browser_settings(&mut self) {
+        self.refresh_default_browser_status();
+        let Some(open) = self.default_browser_open else {
+            self.default_browser_error = Some(
+                "Default-browser settings are only available in the Windows desktop app.".into(),
+            );
+            return;
+        };
+        match open() {
+            Ok(()) => self.default_browser_error = None,
+            Err(err) => self.default_browser_error = Some(err),
+        }
     }
 
     pub fn open_new_tab(&mut self) {
@@ -629,6 +717,9 @@ impl State {
     pub fn set_settings_section(&mut self, section: SettingsSection) {
         self.settings_section = section;
         self.settings_confirm = None;
+        if section == SettingsSection::General {
+            self.refresh_default_browser_status();
+        }
     }
 
     pub fn set_startup_behavior(&mut self, behavior: profile::StartupBehavior) {
@@ -720,6 +811,9 @@ impl State {
         if self.pane != SidebarPane::None {
             self.library_query = TextEdit::new("");
             self.settings_confirm = None;
+        }
+        if self.pane == SidebarPane::Settings {
+            self.refresh_default_browser_status();
         }
         self.shield_open = false;
         self.extensions_open = false;
@@ -1851,6 +1945,74 @@ fn looks_like_host(input: &str) -> bool {
     input.contains('.') && !input.starts_with('.') && !input.ends_with('.')
 }
 
+/// First command-line argument that is an HTTP(S)/file URL or a local HTML path.
+pub fn launch_url_from_args<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    for arg in args {
+        if let Some(url) = launch_url_from_arg(arg.as_ref()) {
+            return Some(url);
+        }
+    }
+    None
+}
+
+fn launch_url_from_arg(raw: &str) -> Option<String> {
+    let arg = raw.trim().trim_matches('"');
+    if arg.is_empty() || arg.starts_with('-') {
+        return None;
+    }
+    let lower = arg.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://")
+    {
+        return Some(arg.to_string());
+    }
+    let path = Path::new(arg);
+    if looks_like_html_path(path) || path.is_file() {
+        return file_url_from_path(path);
+    }
+    None
+}
+
+fn looks_like_html_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "htm" | "html" | "shtml" | "xhtml" | "xht"
+            )
+        })
+}
+
+fn file_url_from_path(path: &Path) -> Option<String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut normalized = absolute.to_string_lossy().replace('\\', "/");
+    if !normalized.starts_with('/') {
+        normalized.insert(0, '/');
+    }
+    Some(format!("file://{}", encode_file_url_path(&normalized)))
+}
+
+fn encode_file_url_path(path: &str) -> String {
+    let mut out = String::new();
+    for b in path.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// Upgrade `http://` to `https://` when HTTPS-only is on, except local hosts.
 pub fn upgrade_to_https(url: &str, enabled: bool) -> String {
     if !enabled {
@@ -2092,6 +2254,73 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.tabs.len(), 2);
+    }
+
+    #[test]
+    fn launch_url_from_args_accepts_http_and_html_paths() {
+        assert_eq!(
+            launch_url_from_args(["https://example.com/path"]),
+            Some("https://example.com/path".into())
+        );
+        assert_eq!(
+            launch_url_from_args(["--flag", "http://example.com"]),
+            Some("http://example.com".into())
+        );
+        assert_eq!(launch_url_from_args(["readme.txt", "--hot"]), None);
+        let html = launch_url_from_args([r"C:\pages\hello world.html"]).expect("html path");
+        assert!(html.starts_with("file:///C:/pages/hello%20world.html"));
+    }
+
+    #[test]
+    fn open_launch_url_replaces_blank_tab_or_opens_another() {
+        let mut state = State::default();
+        state.open_launch_url("https://launch.example/one".into());
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(
+            state.active_tab().map(|tab| tab.url.as_str()),
+            Some("https://launch.example/one")
+        );
+
+        state.open_launch_url("https://launch.example/two".into());
+        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(
+            state.active_tab().map(|tab| tab.url.as_str()),
+            Some("https://launch.example/two")
+        );
+    }
+
+    fn mock_open_default_apps() -> Result<(), String> {
+        Ok(())
+    }
+
+    fn mock_default_browser_status() -> DefaultBrowserStatus {
+        DefaultBrowserStatus::Registered
+    }
+
+    #[test]
+    fn default_browser_settings_button_uses_attached_host() {
+        let mut state = State {
+            pane: SidebarPane::Settings,
+            ..State::default()
+        };
+        state.attach_default_browser(
+            DefaultBrowserStatus::Registered,
+            mock_open_default_apps,
+            mock_default_browser_status,
+        );
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        let (x, y) = rt
+            .find("settings-default-browser")
+            .expect("settings-default-browser");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.default_browser_status,
+            DefaultBrowserStatus::Registered
+        );
+        assert!(rt.state.default_browser_error.is_none());
     }
 
     #[test]
@@ -2361,6 +2590,8 @@ mod tests {
         assert!(rt.find("settings-startup").is_some());
         assert!(rt.find("settings-search-preset").is_some());
         assert!(rt.find("settings-downloads-dir").is_some());
+        assert!(rt.find("settings-default-browser").is_some());
+        assert!(rt.find("settings-default-browser-status").is_some());
         assert!(rt.find("settings-theme").is_none());
         assert!(rt.find("settings-adblock").is_none());
         assert!(rt.find("settings-filter-refresh").is_none());

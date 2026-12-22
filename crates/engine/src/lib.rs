@@ -301,6 +301,23 @@ pub fn font_size_script(percent: u16) -> String {
     }
 }
 
+/// Tell Windows that protocol and file associations changed.
+///
+/// No-op off Windows. Desktop default-browser registration calls this after
+/// writing HKCU ProgId and capabilities keys.
+pub fn notify_shell_assoc_changed() {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::Shell::{
+            SHCNE_ASSOCCHANGED, SHCNF_DWORD, SHCNF_FLUSH, SHChangeNotify,
+        };
+        // SAFETY: `SHCNE_ASSOCCHANGED` ignores the item pointers; both are `None`.
+        unsafe {
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_DWORD | SHCNF_FLUSH, None, None);
+        }
+    }
+}
+
 /// Construct the platform engine, falling back to [`MockEngine`] when WebView2 is unavailable.
 pub fn platform_engine(adblocker: Arc<AdBlocker>) -> (Box<dyn BrowserEngine>, Option<String>) {
     #[cfg(target_os = "windows")]

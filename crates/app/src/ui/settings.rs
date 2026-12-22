@@ -205,6 +205,32 @@ fn general_section(s: &State, k: &Kit) -> El {
                 .font(FONT_UI)
                 .color(k.c.text_muted),
         )
+        .child(text("Default browser").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            text("Windows does not let apps set themselves as the default browser. Rune Browser registers as a candidate; pick it in Default apps for HTTP and HTTPS.")
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-default-browser-help"),
+        )
+        .child(
+            text(s.default_browser_status.summary())
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-default-browser-status"),
+        )
+        .child(
+            Button::new("Open Windows default apps")
+                .on_press(|s: &mut State| s.open_default_browser_settings())
+                .build(k)
+                .key("settings-default-browser"),
+        )
+        .child({
+            let error = s.default_browser_error.clone().unwrap_or_default();
+            text(error)
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-default-browser-error")
+        })
 }
 
 fn appearance_section(s: &State, k: &Kit) -> El {

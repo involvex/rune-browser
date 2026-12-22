@@ -1,6 +1,6 @@
 # rune-browser
 
-A light Rune desktop browser with tabbed WebView2 pages, HTML5 video, ad blocking, history, and bookmarks. Settings are sectioned: homepage, startup, new-tab, search presets, theme, privacy, data tools, filter lists, and first-party extensions with content scripts, page-scoped request rules, toolbar actions, `.rune-ext.zip` install / export with a content hash, and a best-effort Chrome MV2/MV3 `manifest.json` content-scripts-only loader. Settings, open tabs, history, bookmarks, list subscriptions, and installed extensions persist in the local app-state folder. The engine can evaluate page script and receive `window.chrome.webview.postMessage` payloads. Android is not supported on the current Rune pin. Developer docs for the extension manifest live in `crates/extensions/README.md`.
+A light Rune desktop browser with tabbed WebView2 pages, HTML5 video, ad blocking, history, and bookmarks. Settings are sectioned: homepage, startup, new-tab, search presets, default-browser registration, theme, privacy, data tools, filter lists, and first-party extensions with content scripts, page-scoped request rules, toolbar actions, `.rune-ext.zip` install / export with a content hash, and a best-effort Chrome MV2/MV3 `manifest.json` content-scripts-only loader. Settings, open tabs, history, bookmarks, list subscriptions, and installed extensions persist in the local app-state folder. The engine can evaluate page script and receive `window.chrome.webview.postMessage` payloads. Android is not supported on the current Rune pin. Developer docs for the extension manifest live in `crates/extensions/README.md`.
 
 ## Develop (desktop)
 
@@ -17,6 +17,7 @@ rune check
 cargo test -p rune-adblock
 cargo test -p rune-extensions
 cargo test -p app
+cargo test -p desktop
 ```
 
 ## Release
