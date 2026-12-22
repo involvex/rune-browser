@@ -16,7 +16,6 @@ Locked decisions:
 - [ ] **Third-party cookie controls (spike).** `ICoreWebView2CookieManager` in the pinned `webview2-com` 0.39.1 bindings exposes GetCookies / DeleteAllCookies and no third-party-cookie policy. A Chromium `--disable-features` / `AdditionalBrowserArguments` switch is unverified and would need an environment restart. Spike the honest API before adding a Settings toggle.
 - [ ] **Default-browser prompt (desktop OS registration).** Windows 10/11 UserChoice hash blocks programmatic default-setting. Honest path is ProgId / capabilities registration in `crates/desktop` plus a button that opens `ms-settings:defaultapps`. Separate PR.
 - [ ] **Downloads save-as picker.** Auto-save to a chosen downloads directory with name dedupe shipped. A save-as dialog needs a file-picker strategy; none exists in the workspace today.
-- [ ] **Share.** Desktop Extended Settings, E1 content scripts, E2 request rules, E2 follow-up popup actions, E3 `.rune-ext.zip` packaging, and the MV2/MV3 content-script subset loader are installable; `SHARE.md` is drafted. When Android sideload lands, refresh the draft. Do not post publicly from this repo.
 
 ## Done
 
@@ -41,6 +40,7 @@ Locked decisions:
 - [x] **Full URL-glob fidelity for `request_rules.matches`.** Scheme, path, and exact-host vs `*.` wildcard are honored. Global and `*://*.host/*` patterns stay filter lines (`$domain=`); specific-scheme, specific-path, and exact-host patterns enforce at request-check time via a scoped checker on the shared `AdBlocker`, matched against the full initiator URL.
 - [x] **Extensions E3 follow-up (MV2/MV3 subset loader).** A folder or `.rune-ext.zip` with a Chrome `manifest.json` (MV2/MV3) and no `rune-extension.json` loads best-effort content scripts only: `content_scripts` convert directly (`matches`/`exclude_matches`/`js`/`css`/`run_at`), `__MSG__` names resolve via `default_locale`, and non-host permissions carry over (`storage` gates storage). `background`, toolbar `action`, `declarative_net_request`, and other non-content features are not loaded and surface as per-extension load warnings in Settings; no `chrome.*` shim, top-frame page context only. `exclude_matches` also works in first-party manifests.
 - [x] Headless `MockEngine` tests, Windows release binary, tag-driven GitHub Release.
+- [x] **Share.** Desktop Extended Settings, E1 content scripts, E2 request rules, E2 follow-up popup actions, E3 `.rune-ext.zip` packaging, and the MV2/MV3 content-script subset loader are installable; `SHARE.md` is drafted. When Android sideload lands, refresh the draft. Do not post publicly from this repo.
 
 ## Review
 
