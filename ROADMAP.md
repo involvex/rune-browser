@@ -9,17 +9,6 @@ Locked decisions:
 
 ## Now
 
-- [ ] **Rune Extensions E1 (content scripts).** Own API, userscript model. Depends on Extended Settings landing first, and on the shared JS bridge validated by the Android spike (or an equivalent WebView2-only bridge if Android is no-go).
-
-  - New crate `crates/extensions` (package `rune-extensions`, `#![forbid(unsafe_code)]`). Parse `rune-extension.json`: `name`, `version`, `permissions`, `content_scripts[].matches` / `js` / `css` / `run_at`. Match patterns reuse host helpers from `rune-adblock`. Install from a local folder or zip (start with a path input in Settings, same pattern as custom filter-list URLs).
-  - Profile: `StoredExtension { id, name, version, enabled, install_path, permissions }` plus per-extension `storage.json` under the profile dir. New `extensions` field on `Profile` with a serde default.
-  - Engine bridge: `EngineCommand::ExecuteScript` and `EngineEvent::WebMessage` as above. Inject with document-created ordering.
-  - Safety: scripts run in page context. Install-time warning, per-extension enable toggle, granted-permissions list. No filesystem or network access from JS except allowlisted bridge calls. No remote auto-update in v1. Security review before E1 ships.
-  - Settings UI: Extensions section (list, toggle, remove, storage reset).
-  - Ship 2–3 in-repo examples (hello-world content script, hide-element, redirect) with fixtures and tests.
-
-  Verify: `cargo test -p rune-extensions`, `cargo test -p app`, `cargo test -p engine`, `rune check`, manual `rune dev`.
-
 ## Later
 
 - [ ] **Android spike (go / no-go) — no-go on Rune `668869001c7c`.** `rune doctor` and pins passed. On this rev, Android `NativeView` is an unbacked stub: `in_window()` stays `false` and `window_handle()` returns `HandleError::Unavailable`. Rune's Android host is a GPU `SurfaceView`; there is no child `View` for `android.webkit.WebView`. Loading an HTTPS page, tab switch, and the `doubleclick` probe cannot pass. GeckoView also needs a live Android `View` parent, so it does not bypass the missing host. Revisit after a Rune pin that backs Android `NativeView` (or an overlay host). The WebView2-only JS bridge (`ExecuteScript` / `WebMessage`) landed so Extensions E1 can proceed on desktop.
@@ -27,7 +16,7 @@ Locked decisions:
 - [ ] **Extensions E2.** Declarative request rules fed into `AdBlocker` as extra `FilterSource`s. Toolbar button plus Rune-rendered popup / options pane. Context actions.
 - [ ] **Extensions E3.** `.rune-ext.zip` packaging / import with hash display. Developer docs. Optional MV2 / MV3 subset loader scoped as best-effort content scripts only. Documented incompatibilities stay.
 - [ ] **Settings follow-ups, engine-gated.** Default zoom / font size. HTTPS-only mode. Block pop-ups. Filter-list auto-refresh interval. Export / import profile. Downloads directory and save-as. Third-party cookie controls. Default-browser prompt (desktop OS registration).
-- [ ] **Share.** Desktop Extended Settings is installable; `SHARE.md` is drafted. When Android sideload or E1 is also installable, refresh the draft. Do not post publicly from this repo.
+- [ ] **Share.** Desktop Extended Settings and E1 content scripts are installable; `SHARE.md` is drafted. When Android sideload lands, refresh the draft. Do not post publicly from this repo.
 
 ## Done
 
@@ -37,13 +26,14 @@ Locked decisions:
 - [x] Single-pane Settings: theme, ad-block and cosmetic toggles, search URL, homepage, filter lists.
 - [x] **Extended Settings Menu (v1).** Sectioned Settings: General (homepage, new-tab, startup, search presets plus custom `{}` template), Appearance (theme), Privacy (ad-block, cosmetic, paused hosts), Data (clear history, clear bookmarks, reset settings with two-step confirm), Advanced (filter lists, About version). Zoom/font, HTTPS-only, block-popups, filter auto-refresh interval, and export/import deferred.
 - [x] **WebView2 JS bridge.** `EngineCommand::ExecuteScript` and `EngineEvent::WebMessage` on MockEngine and WebView2 (`ExecuteScript`, `add_WebMessageReceived`). Document-created cosmetic injection stays on `AddScriptToExecuteOnDocumentCreated`. Android spike no-go; this is the E1 fallback bridge.
+- [x] **Rune Extensions E1 (content scripts).** First-party `rune-extension.json` content scripts. Folder install from Settings, per-extension enable toggle, `storage.json`, and `ExecuteScript` injection after navigation. Examples: hello-world, hide-element, redirect-link.
 - [x] Headless `MockEngine` tests, Windows release binary, tag-driven GitHub Release.
 
 ## Review
 
 Current product is Windows desktop only. `crates/desktop` is a thin binary. `crates/engine` exposes `BrowserEngine` with `MockEngine` (headless and non-Windows fallback) and Windows-only `WebView2Engine`. `platform_engine()` falls back to mock elsewhere. There is no Android crate and no macOS / Linux native engine.
 
-Shared UI is already inset-aware (`safe_area`, `keyboard_inset`) and hot-patchable. Settings persist as `StoredSettings { homepage, search_engine_url, adblock_enabled, paused_hosts, block_cosmetic, theme, startup_behavior, new_tab_behavior, search_preset }`. New fields need serde defaults. Ad-block already injects cosmetic JS via `AddScriptToExecuteOnDocumentCreated`; that is the content-script precedent. The engine now has `ExecuteScript` / `WebMessage` on MockEngine and WebView2. Android `NativeView` on the current pin is an unbacked stub, so there is still no Android crate or page engine. CI and release are Windows-only (`windows-latest`, `rune-browser-windows-x64.exe`).
+Shared UI is already inset-aware (`safe_area`, `keyboard_inset`) and hot-patchable. Settings persist as `StoredSettings { homepage, search_engine_url, adblock_enabled, paused_hosts, block_cosmetic, theme, startup_behavior, new_tab_behavior, search_preset }` plus `extensions`. New fields need serde defaults. Ad-block already injects cosmetic JS via `AddScriptToExecuteOnDocumentCreated`; that is the content-script precedent. The engine now has `ExecuteScript` / `WebMessage` on MockEngine and WebView2. E1 content scripts inject with `ExecuteScript` after navigation. Android `NativeView` on the current pin is an unbacked stub, so there is still no Android crate or page engine. CI and release are Windows-only (`windows-latest`, `rune-browser-windows-x64.exe`).
 
 Sequencing:
 

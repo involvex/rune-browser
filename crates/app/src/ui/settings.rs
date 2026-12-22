@@ -24,6 +24,11 @@ const SECTIONS: &[(&str, &str, SettingsSection)] = &[
         "Advanced",
         SettingsSection::Advanced,
     ),
+    (
+        "settings-nav-extensions",
+        "Extensions",
+        SettingsSection::Extensions,
+    ),
 ];
 
 pub fn pane(s: &State, k: &Kit) -> El {
@@ -58,6 +63,7 @@ pub fn pane(s: &State, k: &Kit) -> El {
         SettingsSection::Privacy => privacy_section(s, k),
         SettingsSection::Data => data_section(s, k),
         SettingsSection::Advanced => advanced_section(s, k),
+        SettingsSection::Extensions => extensions_section(s, k),
     });
 
     body = body.child(
@@ -421,4 +427,122 @@ fn advanced_section(s: &State, k: &Kit) -> El {
             .color(k.c.text_muted)
             .key("settings-about"),
         )
+}
+
+fn extensions_section(s: &State, k: &Kit) -> El {
+    let mut body = section_col("settings-section-extensions")
+        .child(text("Extensions").font(FONT_TITLE).color(k.c.text_base))
+        .child(
+            text("Content scripts run in the page. Only install folders you trust. Scripts can read and change matching pages. There is no remote auto-update.")
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-ext-warning"),
+        );
+
+    if s.extensions.is_empty() {
+        body = body.child(
+            text("No extensions installed.")
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-ext-empty"),
+        );
+    } else {
+        let mut list = col().key("settings-ext-list").w_full().gap(6.0);
+        for (index, item) in s.extensions.iter().enumerate() {
+            let toggle_id = item.id.clone();
+            let remove_id = item.id.clone();
+            let reset_id = item.id.clone();
+            let perms = if item.permissions.is_empty() {
+                "No extra permissions".into()
+            } else {
+                format!("Permissions: {}", item.permissions.join(", "))
+            };
+            let state = if item.enabled { "enabled" } else { "disabled" };
+            list = list.child(
+                ListRow::new(item.name.clone())
+                    .key(format!("settings-ext-{index}"))
+                    .description(format!(
+                        "{} · {} · {state} · {perms}",
+                        item.version, item.install_path
+                    ))
+                    .leading(
+                        Switch::new(item.enabled)
+                            .on_toggle(move |s: &mut State| s.toggle_extension(&toggle_id))
+                            .build(k)
+                            .key(format!("settings-ext-toggle-{index}")),
+                    )
+                    .trailing(
+                        row()
+                            .gap(4.0)
+                            .child(
+                                Button::new("Reset storage")
+                                    .variant(ButtonVariant::Ghost)
+                                    .on_press(move |s: &mut State| {
+                                        s.reset_extension_storage(&reset_id)
+                                    })
+                                    .build(k)
+                                    .key(format!("settings-ext-reset-{index}")),
+                            )
+                            .child(
+                                IconButton::new(&glyphs::CLOSE)
+                                    .variant(IconButtonVariant::Ghost)
+                                    .label("Remove extension")
+                                    .on_press(move |s: &mut State| s.remove_extension(&remove_id))
+                                    .build(k)
+                                    .key(format!("settings-ext-remove-{index}")),
+                            ),
+                    )
+                    .build(k),
+            );
+        }
+        body = body.child(list);
+    }
+
+    body = body
+        .child(
+            text("Install from a local folder")
+                .font(FONT_UI)
+                .color(k.c.text_muted),
+        )
+        .child(
+            TextInput::new(&s.extension_draft)
+                .width(None)
+                .label("Extension folder")
+                .placeholder(r"C:\extensions\hello-world")
+                .on_edit(|s: &mut State| &mut s.extension_draft)
+                .on_submit(|s: &mut State, _| s.install_extension_from_draft())
+                .build(k)
+                .key("settings-ext-path"),
+        )
+        .child(
+            Button::new(if s.extension_confirm_install {
+                "Confirm install"
+            } else {
+                "Install extension"
+            })
+            .variant(if s.extension_confirm_install {
+                ButtonVariant::Danger
+            } else {
+                ButtonVariant::Neutral
+            })
+            .on_press(|s: &mut State| s.install_extension_from_draft())
+            .build(k)
+            .key("settings-ext-install"),
+        );
+    if s.extension_confirm_install {
+        body = body.child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut State| s.cancel_extension_install())
+                .build(k)
+                .key("settings-ext-cancel"),
+        );
+    }
+    let error = s.extension_error.clone().unwrap_or_default();
+    body.child(
+        text(error)
+            .font(FONT_UI)
+            .color(k.c.text_muted)
+            .key("settings-ext-error"),
+    )
 }

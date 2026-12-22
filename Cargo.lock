@@ -51,6 +51,7 @@ dependencies = [
  "engine",
  "rune",
  "rune-adblock",
+ "rune-extensions",
  "rune-kit",
  "rune-theme-opencode",
  "serde",
@@ -709,6 +710,15 @@ dependencies = [
  "rune-text-types",
  "rune-transfer",
  "rune-vector",
+]
+
+[[package]]
+name = "rune-extensions"
+version = "0.1.1"
+dependencies = [
+ "rune-adblock",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@
 - `rune dev` — desktop hot reload / watch-and-restart
 - `rune check` — verify pins and `cargo check`
 - `cargo test -p rune-adblock` — ad-block unit tests (`-p adblock` is ambiguous with the crates.io engine)
+- `cargo test -p rune-extensions` — content-script manifest, match, and bundle tests
 - `cargo test -p engine` — mock engine tests
 - `cargo test -p app` — headless shell tests
 - `.\scripts\release.ps1` — patch bump, changelog, commit, annotated `v*` tag, and push (`-Bump minor|major`, `-Version`, `-DryRun`, `-Yes`)
@@ -15,6 +16,7 @@
 - `crates/desktop` — thin native binary; injects WebView2 + ad blocker
 - `crates/engine` — `BrowserEngine` trait, `MockEngine`, Windows WebView2 backend (`ExecuteScript` / `WebMessage`)
 - `crates/adblock` — package `rune-adblock`, lib name `adblock`; wraps `adblock-rust`
+- `crates/extensions` — package `rune-extensions`, lib name `extensions`; parses `rune-extension.json`
 - `.agents/skills` — project agent skills
 
 ## Conventions
@@ -22,7 +24,7 @@
 - Keep `rune`, `rune-kit`, and `rune-theme-opencode` on one URL + rev.
 - Prefer `rune_theme_opencode::kit` semantic colors over raw hex.
 - Pad with `Cx::safe_area()` and `Cx::keyboard_inset()`.
-- Keep `crates/app`, `crates/desktop`, and `crates/adblock` `#![forbid(unsafe_code)]`. COM stays in `crates/engine`.
+- Keep `crates/app`, `crates/desktop`, `crates/adblock`, and `crates/extensions` `#![forbid(unsafe_code)]`. COM stays in `crates/engine`.
 
 ## Gotchas
 
@@ -37,7 +39,7 @@
 
 ## Current work
 
-- See `ROADMAP.md`. Next Now item: Rune Extensions E1 (content scripts). Android spike was no-go on Rune `668869001c7c` because `NativeView` is an unbacked stub on Android. Extensions are a first-party Rune API, not Chrome MV2/MV3.
+- See `ROADMAP.md`. E1 content scripts shipped. Next work is in `## Later` (Extensions E2). Android spike was no-go on Rune `668869001c7c` because `NativeView` is an unbacked stub on Android. Extensions are a first-party Rune API, not Chrome MV2/MV3.
 
 ## Skills
 
@@ -56,3 +58,4 @@
 - Startup is `restore_tabs` or `homepage`; new-tab is `new_tab_page` or `homepage`; `search_preset` is `duckduckgo`, `google`, `bing`, `brave`, or `custom`. Legacy profiles keep restore-tabs / new-tab-page / DuckDuckGo defaults.
 - On Rune `668869001c7c`, Android `NativeView` is an unbacked stub (`in_window` is false). Do not start an Android WebView backend until a pin hosts child Views. Packaging would be `rune android build --abi arm64-v8a`, not `cargo xtask android`.
 - Shared JS bridge: `EngineCommand::ExecuteScript` and `EngineEvent::WebMessage`. Cosmetic filters still inject with `AddScriptToExecuteOnDocumentCreated`.
+- E1 extensions install from a local folder (`rune-extension.json`). They start disabled. Scripts inject with `ExecuteScript` after navigation. Per-extension `storage.json` lives under the profile `extensions/<id>/` dir.

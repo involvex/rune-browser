@@ -5,6 +5,7 @@ members = [
     "crates/desktop",
     "crates/adblock",
     "crates/engine",
+    "crates/extensions",
 ]
 
 [workspace.package]
