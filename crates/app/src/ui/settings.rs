@@ -189,6 +189,22 @@ fn general_section(s: &State, k: &Kit) -> El {
                 .color(k.c.text_muted)
                 .key("settings-search-error"),
         )
+        .child(text("Downloads folder").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            TextInput::new(&s.settings.downloads_dir)
+                .width(None)
+                .label("Downloads folder")
+                .placeholder("Leave empty for the system default")
+                .on_edit(|s: &mut State| &mut s.settings.downloads_dir)
+                .on_submit(|s: &mut State, _| s.commit_downloads_dir())
+                .build(k)
+                .key("settings-downloads-dir"),
+        )
+        .child(
+            text("Empty uses the system default download folder. Files save automatically; a repeated name gets a (1) suffix.")
+                .font(FONT_UI)
+                .color(k.c.text_muted),
+        )
 }
 
 fn appearance_section(s: &State, k: &Kit) -> El {
@@ -203,6 +219,34 @@ fn appearance_section(s: &State, k: &Kit) -> El {
                     s.set_theme(crate::profile::ThemeChoice::from_index(index));
                 })
                 .build(k),
+        )
+        .child(text("Default zoom").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            SegmentedControl::new(
+                &crate::profile::ZOOM_LABELS,
+                Some(crate::profile::zoom_index(s.settings.default_zoom_percent)),
+            )
+            .key("settings-zoom")
+            .label("Default zoom")
+            .fit()
+            .on_pick(|s: &mut State, index, _| {
+                s.set_default_zoom(crate::profile::zoom_from_index(index));
+            })
+            .build(k),
+        )
+        .child(text("Font size").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            SegmentedControl::new(
+                &crate::FontSizeChoice::LABELS,
+                Some(s.settings.font_size.index()),
+            )
+            .key("settings-font-size")
+            .label("Font size")
+            .fit()
+            .on_pick(|s: &mut State, index, _| {
+                s.set_font_size(crate::FontSizeChoice::from_index(index));
+            })
+            .build(k),
         )
 }
 
@@ -227,6 +271,36 @@ fn privacy_section(s: &State, k: &Kit) -> El {
                 })
                 .build(k)
                 .key("settings-cosmetic"),
+        )
+        .child(
+            Switch::new(s.settings.https_only)
+                .label("HTTPS-only mode")
+                .on_toggle(|s: &mut State| {
+                    let next = !s.settings.https_only;
+                    s.set_https_only(next);
+                })
+                .build(k)
+                .key("settings-https-only"),
+        )
+        .child(
+            text("Upgrades typed http:// addresses to https://. Local hosts such as localhost stay on HTTP.")
+                .font(FONT_UI)
+                .color(k.c.text_muted),
+        )
+        .child(
+            Switch::new(s.settings.block_popups)
+                .label("Block pop-ups")
+                .on_toggle(|s: &mut State| {
+                    let next = !s.settings.block_popups;
+                    s.set_block_popups(next);
+                })
+                .build(k)
+                .key("settings-block-popups"),
+        )
+        .child(
+            text("Blocks windows opened without a click. Links with target=_blank still open a tab.")
+                .font(FONT_UI)
+                .color(k.c.text_muted),
         )
         .child(text("Paused sites").font(FONT_UI).color(k.c.text_muted));
 
@@ -286,7 +360,62 @@ fn data_section(s: &State, k: &Kit) -> El {
             "settings-reset",
             "Reset settings".into(),
             "Confirm reset settings",
+        ))
+        .child(text("Export profile").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            TextInput::new(&s.settings_export_path)
+                .width(None)
+                .label("Export path")
+                .placeholder(r"C:\Users\you\rune-profile.json")
+                .on_edit(|s: &mut State| &mut s.settings_export_path)
+                .on_submit(|s: &mut State, _| s.export_profile_to_path())
+                .build(k)
+                .key("settings-export-path"),
+        )
+        .child(
+            Button::new("Export profile")
+                .on_press(|s: &mut State| s.export_profile_to_path())
+                .build(k)
+                .key("settings-export"),
+        )
+        .child(text("Import profile").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            text("Import replaces settings, history, bookmarks, and extension metadata. Extension files are not copied.")
+                .font(FONT_UI)
+                .color(k.c.text_muted),
+        )
+        .child(
+            TextInput::new(&s.settings_import_path)
+                .width(None)
+                .label("Import path")
+                .placeholder(r"C:\Users\you\rune-profile.json")
+                .on_edit(|s: &mut State| &mut s.settings_import_path)
+                .build(k)
+                .key("settings-import-path"),
+        )
+        .child(data_action(
+            s,
+            k,
+            SettingsAction::ImportProfile,
+            "settings-import",
+            "Import profile".into(),
+            "Confirm import profile",
         ));
+    if let Some(status) = s.settings_profile_status.clone() {
+        body = body.child(
+            text(status)
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-profile-status"),
+        );
+    }
+    let profile_error = s.settings_profile_error.clone().unwrap_or_default();
+    body = body.child(
+        text(profile_error)
+            .font(FONT_UI)
+            .color(k.c.text_muted)
+            .key("settings-profile-error"),
+    );
     if s.settings_confirm.is_some() {
         body = body.child(
             Button::new("Cancel")
@@ -369,6 +498,24 @@ fn advanced_section(s: &State, k: &Kit) -> El {
 
     section_col("settings-section-advanced")
         .child(text("Filter lists").font(FONT_TITLE).color(k.c.text_base))
+        .child(
+            text("Auto-refresh interval")
+                .font(FONT_UI)
+                .color(k.c.text_muted),
+        )
+        .child(
+            SegmentedControl::new(
+                &crate::FilterRefreshInterval::LABELS,
+                Some(s.settings.filter_refresh_interval.index()),
+            )
+            .key("settings-filter-interval")
+            .label("Auto-refresh interval")
+            .fit()
+            .on_pick(|s: &mut State, index, _| {
+                s.set_filter_refresh_interval(crate::FilterRefreshInterval::from_index(index));
+            })
+            .build(k),
+        )
         .child(
             text(status)
                 .font(FONT_UI)

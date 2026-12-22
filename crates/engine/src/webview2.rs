@@ -19,14 +19,14 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
-    ICoreWebView2, ICoreWebView2_11, ICoreWebView2Controller, ICoreWebView2Environment,
-    ICoreWebView2Environment9,
+    ICoreWebView2, ICoreWebView2_4, ICoreWebView2_11, ICoreWebView2Controller,
+    ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment, ICoreWebView2Environment9,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
     ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    CustomItemSelectedEventHandler, DocumentTitleChangedEventHandler,
+    CustomItemSelectedEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
     ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
@@ -36,7 +36,10 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IStr
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
 
-use crate::{BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, TabId};
+use crate::{
+    BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, TabId, dedupe_download_path,
+    font_size_script, should_block_http_navigation, should_open_new_tab,
+};
 
 struct Shared {
     events: RefCell<Vec<EngineEvent>>,
@@ -45,7 +48,13 @@ struct Shared {
     blocked: RefCell<HashMap<u64, u32>>,
     page_url: RefCell<HashMap<u64, String>>,
     cosmetic_ids: RefCell<HashMap<u64, String>>,
+    font_ids: RefCell<HashMap<u64, String>>,
     context_menus: RefCell<HashMap<u64, Vec<ContextMenuEntry>>>,
+    zoom_factor: RefCell<f64>,
+    font_size_percent: RefCell<u16>,
+    https_only: RefCell<bool>,
+    block_popups: RefCell<bool>,
+    download_dir: RefCell<Option<PathBuf>>,
 }
 
 impl Shared {
@@ -107,7 +116,13 @@ impl WebView2Engine {
                 blocked: RefCell::new(HashMap::new()),
                 page_url: RefCell::new(HashMap::new()),
                 cosmetic_ids: RefCell::new(HashMap::new()),
+                font_ids: RefCell::new(HashMap::new()),
                 context_menus: RefCell::new(HashMap::new()),
+                zoom_factor: RefCell::new(1.0),
+                font_size_percent: RefCell::new(100),
+                https_only: RefCell::new(false),
+                block_popups: RefCell::new(false),
+                download_dir: RefCell::new(None),
             }),
             pending_create: Vec::new(),
         })
@@ -236,6 +251,7 @@ impl WebView2Engine {
                     // Visibility is retried on the next layout pass.
                 }
             }
+            apply_zoom(&controller, *self.shared.zoom_factor.borrow());
             live.controller = Some(controller);
             live.webview = Some(webview.clone());
             if let Some(url) = live.pending_url.take() {
@@ -279,6 +295,16 @@ impl WebView2Engine {
                             args.Uri(&mut uri)?;
                             Ok(uri)
                         });
+                        if should_block_http_navigation(*nav_shared.https_only.borrow(), &url) {
+                            if args.SetCancel(true).is_err() {
+                                // The Error event still tells the UI the navigation was blocked.
+                            }
+                            nav_shared.push(EngineEvent::Error {
+                                tab: Some(tab),
+                                message: format!("HTTPS-only blocked {url}"),
+                            });
+                            return Ok(());
+                        }
                         nav_shared.page_url.borrow_mut().insert(tab.0, url.clone());
                         nav_shared.push(EngineEvent::LoadingChanged { tab, loading: true });
                         nav_shared.push(EngineEvent::ProgressChanged {
@@ -293,6 +319,7 @@ impl WebView2Engine {
                                     &url,
                                     Rc::clone(&nav_shared),
                                 );
+                                inject_font_on_create(tab, webview, Rc::clone(&nav_shared));
                             }
                             nav_shared.push(EngineEvent::UrlChanged { tab, url });
                         }
@@ -402,7 +429,16 @@ impl WebView2Engine {
                         if args.SetHandled(true).is_err() {
                             // The host still opens the URL in a new tab below.
                         }
-                        if !url.is_empty() {
+                        let mut user_initiated = BOOL(0);
+                        if args.IsUserInitiated(&mut user_initiated).is_err() {
+                            // Treat a failed query as user-initiated so a click still opens a tab.
+                            user_initiated = BOOL(1);
+                        }
+                        if should_open_new_tab(
+                            *win_shared.block_popups.borrow(),
+                            user_initiated.as_bool(),
+                        ) && !url.is_empty()
+                        {
                             win_shared.push(EngineEvent::NewTabRequested { url });
                         }
                         Ok(())
@@ -451,6 +487,21 @@ impl WebView2Engine {
                     &mut token,
                 )
                 .map_err(|e| e.to_string())?;
+
+            // DownloadStarting lives on ICoreWebView2_4 (per webview, not the environment).
+            if let Ok(webview4) = webview.clone().cast::<ICoreWebView2_4>() {
+                let dl_shared = Rc::clone(&shared);
+                webview4
+                    .add_DownloadStarting(
+                        &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                            let Some(args) = args else { return Ok(()) };
+                            apply_download_dir(&args, &dl_shared);
+                            Ok(())
+                        })),
+                        &mut token,
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
 
             // ContextMenuRequested lives on ICoreWebView2_11; older runtimes skip
             // custom entries and keep the default menu.
@@ -581,6 +632,7 @@ impl BrowserEngine for WebView2Engine {
                 self.shared.blocked.borrow_mut().remove(&tab.0);
                 self.shared.page_url.borrow_mut().remove(&tab.0);
                 self.shared.cosmetic_ids.borrow_mut().remove(&tab.0);
+                self.shared.font_ids.borrow_mut().remove(&tab.0);
                 self.shared.context_menus.borrow_mut().remove(&tab.0);
             }
             EngineCommand::FocusTab { tab } => {
@@ -635,6 +687,60 @@ impl BrowserEngine for WebView2Engine {
                 live.controller.is_none()
                     && (live.creating || live.pending_url.is_some() || live.view.in_window())
             })
+    }
+
+    fn set_zoom_factor(&mut self, factor: f64) {
+        *self.shared.zoom_factor.borrow_mut() = factor;
+        for live in self.tabs.values() {
+            if let Some(controller) = live.controller.as_ref() {
+                apply_zoom(controller, factor);
+            }
+        }
+    }
+
+    fn set_font_size_percent(&mut self, percent: u16) {
+        *self.shared.font_size_percent.borrow_mut() = percent;
+        let script = font_size_script(percent);
+        if script.is_empty() {
+            return;
+        }
+        for live in self.tabs.values() {
+            if let Some(webview) = live.webview.as_ref() {
+                execute_script(webview, &script);
+            }
+        }
+    }
+
+    fn set_https_only(&mut self, enabled: bool) {
+        *self.shared.https_only.borrow_mut() = enabled;
+    }
+
+    fn set_block_popups(&mut self, enabled: bool) {
+        *self.shared.block_popups.borrow_mut() = enabled;
+    }
+
+    fn set_download_dir(&mut self, dir: Option<PathBuf>) {
+        *self.shared.download_dir.borrow_mut() = dir;
+    }
+
+    fn zoom_factor(&self) -> f64 {
+        *self.shared.zoom_factor.borrow()
+    }
+
+    fn font_size_percent(&self) -> u16 {
+        *self.shared.font_size_percent.borrow()
+    }
+
+    fn https_only(&self) -> bool {
+        *self.shared.https_only.borrow()
+    }
+
+    fn block_popups(&self) -> bool {
+        *self.shared.block_popups.borrow()
+    }
+
+    fn download_dir(&self) -> Option<PathBuf> {
+        self.shared.download_dir.borrow().clone()
     }
 }
 
@@ -709,6 +815,48 @@ fn resize_controller(controller: &ICoreWebView2Controller, view: &NativeView) {
         }
         if controller.SetBounds(rect).is_err() {
             // Bounds are retried on the next layout pass.
+        }
+    }
+}
+
+fn apply_zoom(controller: &ICoreWebView2Controller, factor: f64) {
+    // SAFETY: `controller` is a live ICoreWebView2Controller on the UI thread.
+    unsafe {
+        if controller.SetZoomFactor(factor).is_err() {
+            // Zoom stays at the runtime default if this call fails.
+        }
+    }
+}
+
+fn apply_download_dir(args: &ICoreWebView2DownloadStartingEventArgs, shared: &Shared) {
+    let Some(dir) = shared.download_dir.borrow().clone() else {
+        return;
+    };
+    if let Err(_err) = std::fs::create_dir_all(&dir) {
+        // SetResultFilePath still runs; WebView2 reports a failed download if the folder is missing.
+    }
+    // SAFETY: `args` is the live DownloadStarting args delivered on the UI thread.
+    let suggested = unsafe {
+        uri_of(|| {
+            let mut path = PWSTR::null();
+            args.ResultFilePath(&mut path)?;
+            Ok(path)
+        })
+    };
+    let file_name = PathBuf::from(&suggested)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("download")
+        .to_string();
+    let dest = dedupe_download_path(&dir, &file_name);
+    let dest_text = dest.to_string_lossy();
+    // SAFETY: `args` is the live DownloadStarting args; `dest_text` lives for the call.
+    unsafe {
+        if args
+            .SetResultFilePath(&HSTRING::from(dest_text.as_ref()))
+            .is_err()
+        {
+            // Default save location remains if the path cannot be set.
         }
     }
 }
@@ -924,6 +1072,43 @@ fn inject_cosmetic_on_create(tab: TabId, webview: &ICoreWebView2, url: &str, sha
             .is_err()
         {
             // Cosmetic filters still inject after navigation via ExecuteScript.
+        }
+    }
+}
+
+/// Best-effort root font-size injection. WebView2 has no font-size API, so this
+/// runs as a document-created script next to cosmetic filters.
+fn inject_font_on_create(tab: TabId, webview: &ICoreWebView2, shared: Rc<Shared>) {
+    if let Some(prev) = shared.font_ids.borrow_mut().remove(&tab.0) {
+        // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
+        unsafe {
+            if webview
+                .RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(prev))
+                .is_err()
+            {
+                // A stale document-created script is replaced on the next successful add.
+            }
+        }
+    }
+    let script = font_size_script(*shared.font_size_percent.borrow());
+    if script.is_empty() {
+        return;
+    }
+    let shared_done = Rc::clone(&shared);
+    let handler =
+        AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |error, id| {
+            if error.is_ok() && !id.is_empty() {
+                shared_done.font_ids.borrow_mut().insert(tab.0, id);
+            }
+            Ok(())
+        }));
+    // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
+    unsafe {
+        if webview
+            .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &handler)
+            .is_err()
+        {
+            // Font size still applies on the next successful document-created add.
         }
     }
 }

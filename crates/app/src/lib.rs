@@ -15,8 +15,8 @@ use engine::{BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, MockEn
 use rune::{AppSpec, Key, KeyEvent, NativeView, TextEdit, Tx, Waker};
 
 pub use profile::{
-    Bookmark, HistoryEntry, NewTabBehavior, SearchEnginePreset, StartupBehavior, StoredExtension,
-    StoredFilterList, default_profile_dir,
+    Bookmark, FilterRefreshInterval, FontSizeChoice, HistoryEntry, NewTabBehavior,
+    SearchEnginePreset, StartupBehavior, StoredExtension, StoredFilterList, default_profile_dir,
 };
 pub use ui::TITLEBAR_H;
 pub use view::view;
@@ -49,6 +49,7 @@ pub enum SettingsAction {
     ClearHistory,
     ClearBookmarks,
     ResetSettings,
+    ImportProfile,
 }
 
 pub struct TabState {
@@ -95,6 +96,12 @@ pub struct BrowserSettings {
     pub startup_behavior: profile::StartupBehavior,
     pub new_tab_behavior: profile::NewTabBehavior,
     pub search_preset: profile::SearchEnginePreset,
+    pub default_zoom_percent: u16,
+    pub font_size: profile::FontSizeChoice,
+    pub https_only: bool,
+    pub block_popups: bool,
+    pub filter_refresh_interval: profile::FilterRefreshInterval,
+    pub downloads_dir: TextEdit,
 }
 
 impl BrowserSettings {
@@ -109,6 +116,12 @@ impl BrowserSettings {
             startup_behavior: profile::StartupBehavior::RestoreTabs,
             new_tab_behavior: profile::NewTabBehavior::NewTabPage,
             search_preset: profile::SearchEnginePreset::DuckDuckGo,
+            default_zoom_percent: 100,
+            font_size: profile::FontSizeChoice::Medium,
+            https_only: false,
+            block_popups: false,
+            filter_refresh_interval: profile::FilterRefreshInterval::Manual,
+            downloads_dir: TextEdit::new(""),
         }
     }
 }
@@ -125,6 +138,10 @@ pub struct State {
     pub settings_section: SettingsSection,
     pub settings_search_error: Option<String>,
     pub settings_confirm: Option<SettingsAction>,
+    pub settings_export_path: TextEdit,
+    pub settings_import_path: TextEdit,
+    pub settings_profile_status: Option<String>,
+    pub settings_profile_error: Option<String>,
     committed_search: String,
     pub history: Vec<HistoryEntry>,
     pub bookmarks: Vec<Bookmark>,
@@ -183,6 +200,10 @@ impl State {
             settings_section: SettingsSection::General,
             settings_search_error: None,
             settings_confirm: None,
+            settings_export_path: TextEdit::new(""),
+            settings_import_path: TextEdit::new(""),
+            settings_profile_status: None,
+            settings_profile_error: None,
             committed_search: DEFAULT_SEARCH.into(),
             history: Vec::new(),
             bookmarks: Vec::new(),
@@ -230,6 +251,7 @@ impl State {
         let mut tab = TabState::new(id);
         self.engine.attach_tab(TabId(id), &tab.view);
         if let Some(url) = url.filter(|u| !u.is_empty() && u != "about:blank") {
+            let url = upgrade_to_https(&url, self.settings.https_only);
             tab.is_new_tab = false;
             tab.url = url.clone();
             tab.address = TextEdit::new(url.clone());
@@ -301,6 +323,7 @@ impl State {
     }
 
     pub fn navigate_active(&mut self, url: String) {
+        let https_only = self.settings.https_only;
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
@@ -315,6 +338,7 @@ impl State {
             self.persist_if_changed();
             return;
         }
+        let url = upgrade_to_https(&url, https_only);
         tab.is_new_tab = false;
         tab.url = url.clone();
         tab.address = TextEdit::new(url.clone());
@@ -551,6 +575,57 @@ impl State {
         self.persist_if_changed();
     }
 
+    pub fn set_default_zoom(&mut self, percent: u16) {
+        self.settings.default_zoom_percent = profile::clamp_zoom(percent);
+        self.push_engine_settings();
+        self.persist_if_changed();
+    }
+
+    pub fn set_font_size(&mut self, size: profile::FontSizeChoice) {
+        self.settings.font_size = size;
+        self.push_engine_settings();
+        self.persist_if_changed();
+    }
+
+    pub fn set_https_only(&mut self, enabled: bool) {
+        self.settings.https_only = enabled;
+        self.push_engine_settings();
+        self.persist_if_changed();
+    }
+
+    pub fn set_block_popups(&mut self, enabled: bool) {
+        self.settings.block_popups = enabled;
+        self.push_engine_settings();
+        self.persist_if_changed();
+    }
+
+    pub fn set_filter_refresh_interval(&mut self, interval: profile::FilterRefreshInterval) {
+        self.settings.filter_refresh_interval = interval;
+        self.persist_if_changed();
+    }
+
+    pub fn commit_downloads_dir(&mut self) {
+        let dir = self.settings.downloads_dir.text.trim().to_string();
+        self.settings.downloads_dir = TextEdit::new(dir);
+        self.push_engine_settings();
+        self.persist_if_changed();
+    }
+
+    fn push_engine_settings(&mut self) {
+        let zoom = f64::from(self.settings.default_zoom_percent) / 100.0;
+        self.engine.set_zoom_factor(zoom);
+        self.engine
+            .set_font_size_percent(self.settings.font_size.percent());
+        self.engine.set_https_only(self.settings.https_only);
+        self.engine.set_block_popups(self.settings.block_popups);
+        let dir = self.settings.downloads_dir.text.trim();
+        self.engine.set_download_dir(if dir.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(dir))
+        });
+    }
+
     pub fn set_settings_section(&mut self, section: SettingsSection) {
         self.settings_section = section;
         self.settings_confirm = None;
@@ -724,14 +799,23 @@ impl State {
         self.settings.startup_behavior = defaults.startup_behavior;
         self.settings.new_tab_behavior = defaults.new_tab_behavior;
         self.settings.search_preset = defaults.search_preset;
+        self.settings.default_zoom_percent = defaults.default_zoom_percent;
+        self.settings.font_size = defaults.font_size;
+        self.settings.https_only = defaults.https_only;
+        self.settings.block_popups = defaults.block_popups;
+        self.settings.filter_refresh_interval = defaults.filter_refresh_interval;
+        self.settings.downloads_dir = TextEdit::new(defaults.downloads_dir);
         self.committed_search = defaults.search_engine_url;
         self.settings_search_error = None;
         self.settings_confirm = None;
+        self.settings_profile_status = None;
+        self.settings_profile_error = None;
         self.adblocker.set_enabled(self.settings.adblock_enabled);
         self.adblocker
             .set_cosmetic_enabled(self.settings.block_cosmetic);
         self.adblocker
             .set_paused_hosts(self.settings.paused_hosts.clone());
+        self.push_engine_settings();
         self.persist_if_changed();
     }
 
@@ -755,6 +839,75 @@ impl State {
             SettingsAction::ClearHistory => self.clear_history(),
             SettingsAction::ClearBookmarks => self.clear_bookmarks(),
             SettingsAction::ResetSettings => self.reset_settings(),
+            SettingsAction::ImportProfile => self.import_profile_from_path(),
+        }
+    }
+
+    pub fn export_profile_to_path(&mut self) {
+        self.settings_profile_error = None;
+        self.settings_profile_status = None;
+        let path = self.settings_export_path.text.trim().to_string();
+        if path.is_empty() {
+            self.settings_profile_error = Some("Enter a file path to export the profile.".into());
+            return;
+        }
+        let profile = self.snapshot_profile();
+        match profile::export_profile_json(&profile) {
+            Ok(text) => {
+                let path = PathBuf::from(&path);
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
+                    && let Err(err) = std::fs::create_dir_all(parent)
+                {
+                    self.settings_profile_error = Some(format!("Could not export profile: {err}"));
+                    return;
+                }
+                match std::fs::write(&path, text) {
+                    Ok(()) => {
+                        self.settings_profile_status =
+                            Some(format!("Exported profile to {}", path.display()));
+                    }
+                    Err(err) => {
+                        self.settings_profile_error =
+                            Some(format!("Could not export profile: {err}"));
+                    }
+                }
+            }
+            Err(err) => {
+                self.settings_profile_error = Some(format!("Could not export profile: {err}"));
+            }
+        }
+    }
+
+    pub fn import_profile_from_path(&mut self) {
+        self.settings_profile_error = None;
+        self.settings_profile_status = None;
+        let path = self.settings_import_path.text.trim().to_string();
+        if path.is_empty() {
+            self.settings_profile_error = Some("Enter a file path to import a profile.".into());
+            return;
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) => {
+                self.settings_profile_error = Some(format!("Could not import profile: {err}"));
+                return;
+            }
+        };
+        match profile::import_profile_json(&text) {
+            Ok(saved) => {
+                self.apply_profile(saved);
+                self.rebuild_blocker();
+                self.push_engine_settings();
+                self.persist_if_changed();
+                self.settings_profile_status = Some(
+                    "Imported profile. Extension metadata was restored; extension files were not copied."
+                        .into(),
+                );
+            }
+            Err(err) => {
+                self.settings_profile_error = Some(format!("Could not import profile: {err}"));
+            }
         }
     }
 
@@ -952,6 +1105,35 @@ impl State {
         sources
     }
 
+    fn oldest_enabled_filter_updated_ms(&self) -> Option<u64> {
+        let mut oldest: Option<u64> = None;
+        let mut any_enabled = false;
+        for list in self.filter_lists.iter().filter(|item| item.enabled) {
+            any_enabled = true;
+            match self.filter_list_updated_ms(&list.id) {
+                Some(updated) => {
+                    oldest = Some(oldest.map_or(updated, |prev| prev.min(updated)));
+                }
+                None => return None,
+            }
+        }
+        if any_enabled { oldest } else { Some(u64::MAX) }
+    }
+
+    fn maybe_auto_refresh_filters(&mut self) {
+        if self.filter_refreshing || self.filter_cache_dir.is_none() {
+            return;
+        }
+        let hours = self.settings.filter_refresh_interval.hours();
+        if filter_refresh_due(
+            hours,
+            self.oldest_enabled_filter_updated_ms(),
+            profile::now_ms(),
+        ) {
+            self.refresh_filter_lists();
+        }
+    }
+
     fn poll_filter_refresh(&mut self) -> bool {
         let Some(rx) = self.filter_refresh.as_ref() else {
             return self.filter_refreshing;
@@ -1011,7 +1193,15 @@ impl State {
             } else {
                 profile::SearchEnginePreset::from_template(&search)
             };
+        self.settings.default_zoom_percent =
+            profile::clamp_zoom(saved.settings.default_zoom_percent);
+        self.settings.font_size = saved.settings.font_size;
+        self.settings.https_only = saved.settings.https_only;
+        self.settings.block_popups = saved.settings.block_popups;
+        self.settings.filter_refresh_interval = saved.settings.filter_refresh_interval;
+        self.settings.downloads_dir = TextEdit::new(saved.settings.downloads_dir);
         self.settings_search_error = None;
+        self.push_engine_settings();
         self.adblocker.set_enabled(self.settings.adblock_enabled);
         self.adblocker
             .set_cosmetic_enabled(self.settings.block_cosmetic);
@@ -1108,6 +1298,12 @@ impl State {
                 startup_behavior: self.settings.startup_behavior,
                 new_tab_behavior: self.settings.new_tab_behavior,
                 search_preset: self.settings.search_preset,
+                default_zoom_percent: profile::clamp_zoom(self.settings.default_zoom_percent),
+                font_size: self.settings.font_size,
+                https_only: self.settings.https_only,
+                block_popups: self.settings.block_popups,
+                filter_refresh_interval: self.settings.filter_refresh_interval,
+                downloads_dir: self.settings.downloads_dir.text.trim().to_string(),
             },
             session: profile::StoredSession {
                 active: self.active,
@@ -1657,6 +1853,39 @@ fn looks_like_host(input: &str) -> bool {
     input.contains('.') && !input.starts_with('.') && !input.ends_with('.')
 }
 
+/// Upgrade `http://` to `https://` when HTTPS-only is on, except local hosts.
+pub fn upgrade_to_https(url: &str, enabled: bool) -> String {
+    if !enabled {
+        return url.to_string();
+    }
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://") {
+        return url.to_string();
+    }
+    if let Some(host) = engine::url_host(trimmed)
+        && engine::is_local_host(&host)
+    {
+        return url.to_string();
+    }
+    format!("https://{}", &trimmed[7..])
+}
+
+/// Whether enabled filter lists should refresh. Manual (`None`) is never due.
+pub fn filter_refresh_due(
+    interval_hours: Option<u64>,
+    oldest_updated_ms: Option<u64>,
+    now_ms: u64,
+) -> bool {
+    let Some(hours) = interval_hours else {
+        return false;
+    };
+    let Some(updated) = oldest_updated_ms else {
+        return true;
+    };
+    now_ms.saturating_sub(updated) >= hours.saturating_mul(3_600_000)
+}
+
 fn encode_query(value: &str) -> String {
     let mut out = String::new();
     for b in value.as_bytes() {
@@ -1674,6 +1903,7 @@ fn encode_query(value: &str) -> String {
 fn setup(s: &mut State, waker: Waker) {
     s.engine.set_waker(waker);
     s.engine.set_adblocker(s.adblocker.clone());
+    s.push_engine_settings();
     s.sync_engine();
 }
 
@@ -1686,6 +1916,7 @@ fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
         s.apply_events(events);
     }
     let lists_updated = s.poll_filter_refresh();
+    s.maybe_auto_refresh_filters();
     s.persist_if_changed();
     pending || had_events || lists_updated
 }
@@ -2131,6 +2362,7 @@ mod tests {
         assert!(rt.find("settings-new-tab").is_some());
         assert!(rt.find("settings-startup").is_some());
         assert!(rt.find("settings-search-preset").is_some());
+        assert!(rt.find("settings-downloads-dir").is_some());
         assert!(rt.find("settings-theme").is_none());
         assert!(rt.find("settings-adblock").is_none());
         assert!(rt.find("settings-filter-refresh").is_none());
@@ -2144,6 +2376,8 @@ mod tests {
         assert_eq!(rt.state.settings_section, SettingsSection::Privacy);
         assert!(rt.find("settings-adblock").is_some());
         assert!(rt.find("settings-cosmetic").is_some());
+        assert!(rt.find("settings-https-only").is_some());
+        assert!(rt.find("settings-block-popups").is_some());
         assert!(rt.find("settings-paused-empty").is_some());
         assert!(rt.find("settings-home").is_none());
 
@@ -2155,7 +2389,31 @@ mod tests {
         assert!(rt.find("settings-clear-history").is_some());
         assert!(rt.find("settings-clear-bookmarks").is_some());
         assert!(rt.find("settings-reset").is_some());
+        assert!(rt.find("settings-export-path").is_some());
+        assert!(rt.find("settings-export").is_some());
+        assert!(rt.find("settings-import-path").is_some());
+        assert!(rt.find("settings-import").is_some());
         assert!(rt.find("settings-adblock").is_none());
+
+        let (x, y) = rt
+            .find("settings-nav-appearance")
+            .expect("settings-nav-appearance");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.settings_section, SettingsSection::Appearance);
+        assert!(rt.find("settings-theme").is_some());
+        assert!(rt.find("settings-zoom").is_some());
+        assert!(rt.find("settings-font-size").is_some());
+
+        let (x, y) = rt
+            .find("settings-nav-advanced")
+            .expect("settings-nav-advanced");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.settings_section, SettingsSection::Advanced);
+        assert!(rt.find("settings-filter-interval").is_some());
     }
 
     #[test]
@@ -2196,6 +2454,9 @@ mod tests {
         state.toggle_bookmark();
         state.set_theme(profile::ThemeChoice::Dark);
         state.set_adblock_enabled(false);
+        state.set_default_zoom(150);
+        state.set_https_only(true);
+        state.set_block_popups(true);
         state.settings.homepage = TextEdit::new("https://home.example");
         assert!(state.add_filter_list("https://filters.example/custom.txt"));
         assert_eq!(state.history.len(), 1);
@@ -2209,6 +2470,15 @@ mod tests {
         state.reset_settings();
         assert_eq!(state.settings.theme, profile::ThemeChoice::System);
         assert!(state.settings.adblock_enabled);
+        assert_eq!(state.settings.default_zoom_percent, 100);
+        assert_eq!(state.settings.font_size, profile::FontSizeChoice::Medium);
+        assert!(!state.settings.https_only);
+        assert!(!state.settings.block_popups);
+        assert_eq!(
+            state.settings.filter_refresh_interval,
+            profile::FilterRefreshInterval::Manual
+        );
+        assert!(state.settings.downloads_dir.text.is_empty());
         assert_eq!(state.settings.homepage.text, DEFAULT_HOME);
         assert_eq!(
             state.settings.search_preset,
@@ -2887,6 +3157,132 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("settings-ext-export-0").is_some());
         assert!(rt.find("settings-ext-export-msg").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn https_upgrade_and_filter_refresh_due() {
+        assert_eq!(
+            upgrade_to_https("http://example.com/path", true),
+            "https://example.com/path"
+        );
+        assert_eq!(
+            upgrade_to_https("http://localhost:3000/", true),
+            "http://localhost:3000/"
+        );
+        assert_eq!(
+            upgrade_to_https("https://example.com", true),
+            "https://example.com"
+        );
+        assert_eq!(
+            upgrade_to_https("file:///tmp/page.html", true),
+            "file:///tmp/page.html"
+        );
+        assert_eq!(upgrade_to_https("about:blank", true), "about:blank");
+        assert_eq!(
+            upgrade_to_https("http://example.com", false),
+            "http://example.com"
+        );
+
+        assert!(!filter_refresh_due(None, None, 10));
+        assert!(filter_refresh_due(Some(24), None, 10));
+        assert!(!filter_refresh_due(
+            Some(24),
+            Some(1_000),
+            1_000 + 3_600_000
+        ));
+        assert!(filter_refresh_due(
+            Some(24),
+            Some(1_000),
+            1_000 + 24 * 3_600_000
+        ));
+    }
+
+    #[test]
+    fn settings_followups_persist_and_reach_engine() {
+        let dir = temp_profile_dir("followups");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        state.set_default_zoom(125);
+        state.set_font_size(profile::FontSizeChoice::Large);
+        state.set_https_only(true);
+        state.set_block_popups(true);
+        state.set_filter_refresh_interval(profile::FilterRefreshInterval::Weekly);
+        state.settings.downloads_dir = TextEdit::new(r"C:\Downloads\Rune");
+        state.commit_downloads_dir();
+        assert_eq!(state.engine.zoom_factor(), 1.25);
+        assert_eq!(state.engine.font_size_percent(), 110);
+        assert!(state.engine.https_only());
+        assert!(state.engine.block_popups());
+        assert_eq!(
+            state.engine.download_dir(),
+            Some(std::path::PathBuf::from(r"C:\Downloads\Rune"))
+        );
+
+        state.navigate_active("http://example.com/docs".into());
+        drain(&mut state);
+        assert_eq!(
+            state.active_tab().map(|tab| tab.url.as_str()),
+            Some("https://example.com/docs")
+        );
+        state.navigate_active("http://localhost:3000/".into());
+        drain(&mut state);
+        assert_eq!(
+            state.active_tab().map(|tab| tab.url.as_str()),
+            Some("http://localhost:3000/")
+        );
+
+        let mut restored = State::default();
+        restored.enable_persistence(dir.clone());
+        restored.push_engine_settings();
+        assert_eq!(restored.settings.default_zoom_percent, 125);
+        assert_eq!(restored.settings.font_size, profile::FontSizeChoice::Large);
+        assert!(restored.settings.https_only);
+        assert!(restored.settings.block_popups);
+        assert_eq!(
+            restored.settings.filter_refresh_interval,
+            profile::FilterRefreshInterval::Weekly
+        );
+        assert_eq!(restored.settings.downloads_dir.text, r"C:\Downloads\Rune");
+        assert_eq!(restored.engine.zoom_factor(), 1.25);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_export_import_roundtrip() {
+        let dir = temp_profile_dir("export");
+        std::fs::create_dir_all(&dir).unwrap();
+        let export_path = dir.join("exported-profile.json");
+        let mut state = State::default();
+        state.enable_persistence(dir.join("live"));
+        state.set_theme(profile::ThemeChoice::Dark);
+        state.set_default_zoom(150);
+        state.settings_export_path = TextEdit::new(export_path.to_string_lossy().as_ref());
+        state.export_profile_to_path();
+        assert!(state.settings_profile_error.is_none());
+        assert!(export_path.is_file());
+
+        state.set_theme(profile::ThemeChoice::Light);
+        state.set_default_zoom(75);
+        state.settings_import_path = TextEdit::new(export_path.to_string_lossy().as_ref());
+        state.request_settings_action(SettingsAction::ImportProfile);
+        assert_eq!(state.settings_confirm, Some(SettingsAction::ImportProfile));
+        assert_eq!(state.settings.theme, profile::ThemeChoice::Light);
+        state.request_settings_action(SettingsAction::ImportProfile);
+        assert_eq!(state.settings.theme, profile::ThemeChoice::Dark);
+        assert_eq!(state.settings.default_zoom_percent, 150);
+        assert!(
+            state
+                .settings_profile_status
+                .as_deref()
+                .is_some_and(|text| text.contains("not copied"))
+        );
+
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, "{nope").unwrap();
+        state.settings_import_path = TextEdit::new(bad.to_string_lossy().as_ref());
+        state.import_profile_from_path();
+        assert!(state.settings_profile_error.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
