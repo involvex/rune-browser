@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "updatedAtMs": 1797955379179,
+  "transcriptsDir": "C:\\Users\\lukas\\.cursor\\projects\\e-repos-rune-rune-browser\\agent-transcripts",
+  "files": {
+    "1a1361d7-f9cc-400c-89dc-ea985b43d40c\\1a1361d7-f9cc-400c-89dc-ea985b43d40c.jsonl": {
+      "mtimeMs": 1797897535948,
+      "size": 617647
+    },
+    "1a1361d7-f9cc-400c-89dc-ea985b43d40c\\compaction\\INDEX.md": {
+      "mtimeMs": 1797895462772,
+      "size": 378
+    },
+    "1a1361d7-f9cc-400c-89dc-ea985b43d40c\\compaction\\segment_000.md": {
+      "mtimeMs": 1797854574842,
+      "size": 804015
+    },
+    "1a1361d7-f9cc-400c-89dc-ea985b43d40c\\compaction\\segment_001.md": {
+      "mtimeMs": 1797856373006,
+      "size": 760061
+    },
+    "1a1361d7-f9cc-400c-89dc-ea985b43d40c\\compaction\\segment_002.md": {
+      "mtimeMs": 1797895456070,
+      "size": 639636
+    },
+    "2cf62010-930a-4267-a0eb-da7fd48ada13\\2cf62010-930a-4267-a0eb-da7fd48ada13.jsonl": {
+      "mtimeMs": 1797955098440,
+      "size": 299137
+    },
+    "2cf62010-930a-4267-a0eb-da7fd48ada13\\compaction\\INDEX.md": {
+      "mtimeMs": 1797950274997,
+      "size": 238
+    },
+    "2cf62010-930a-4267-a0eb-da7fd48ada13\\compaction\\segment_000.md": {
+      "mtimeMs": 1797950260112,
+      "size": 499706
+    },
+    "2cf62010-930a-4267-a0eb-da7fd48ada13\\subagents\\ca8ff749-98f8-4121-8f1c-ea48b3ca6271.jsonl": {
+      "mtimeMs": 1797952078365,
+      "size": 4907
+    },
+    "2cf62010-930a-4267-a0eb-da7fd48ada13\\subagents\\fb8a876d-0109-4dd7-8d92-790421d6a307.jsonl": {
+      "mtimeMs": 1797955334705,
+      "size": 13698
+    },
+    "421bd548-6525-4867-a7db-45c1429dc9fb\\421bd548-6525-4867-a7db-45c1429dc9fb.jsonl": {
+      "mtimeMs": 1797903227772,
+      "size": 139205
+    },
+    "9f2c14b5-d68f-4d69-bb26-bb10df04ecf9\\9f2c14b5-d68f-4d69-bb26-bb10df04ecf9.jsonl": {
+      "mtimeMs": 1797946007564,
+      "size": 1020217
+    },
+    "9f2c14b5-d68f-4d69-bb26-bb10df04ecf9\\compaction\\INDEX.md": {
+      "mtimeMs": 1797905304754,
+      "size": 242
+    },
+    "9f2c14b5-d68f-4d69-bb26-bb10df04ecf9\\compaction\\segment_000.md": {
+      "mtimeMs": 1797905296146,
+      "size": 736406
+    },
+    "e1dc745e-12b9-42ac-a6f6-27c9068b5c24\\e1dc745e-12b9-42ac-a6f6-27c9068b5c24.jsonl": {
+      "mtimeMs": 1797901070589,
+      "size": 37977
+    }
+  }
+}
