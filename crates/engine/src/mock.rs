@@ -38,6 +38,7 @@ pub struct MockEngine {
     pub https_only: bool,
     pub block_popups: bool,
     pub download_dir: Option<PathBuf>,
+    pub ask_download_save_as: bool,
 }
 
 impl Default for MockEngine {
@@ -62,6 +63,7 @@ impl MockEngine {
             https_only: false,
             block_popups: false,
             download_dir: None,
+            ask_download_save_as: false,
         }
     }
 
@@ -263,6 +265,10 @@ impl BrowserEngine for MockEngine {
         self.download_dir = dir;
     }
 
+    fn set_ask_download_save_as(&mut self, enabled: bool) {
+        self.ask_download_save_as = enabled;
+    }
+
     fn zoom_factor(&self) -> f64 {
         self.zoom_factor
     }
@@ -281,6 +287,10 @@ impl BrowserEngine for MockEngine {
 
     fn download_dir(&self) -> Option<PathBuf> {
         self.download_dir.clone()
+    }
+
+    fn ask_download_save_as(&self) -> bool {
+        self.ask_download_save_as
     }
 }
 
@@ -375,12 +385,16 @@ mod tests {
         engine.set_https_only(true);
         engine.set_block_popups(true);
         engine.set_download_dir(Some(PathBuf::from(r"C:\Downloads")));
+        engine.set_ask_download_save_as(true);
         assert_eq!(engine.zoom_factor(), 1.25);
         assert_eq!(engine.font_size_percent(), 110);
         assert!(engine.https_only());
         assert!(engine.block_popups());
         assert_eq!(engine.download_dir(), Some(PathBuf::from(r"C:\Downloads")));
+        assert!(engine.ask_download_save_as());
         engine.set_download_dir(None);
+        engine.set_ask_download_save_as(false);
         assert!(engine.download_dir().is_none());
+        assert!(!engine.ask_download_save_as());
     }
 }

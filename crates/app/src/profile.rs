@@ -338,6 +338,8 @@ pub struct StoredSettings {
     pub filter_refresh_interval: FilterRefreshInterval,
     #[serde(default)]
     pub downloads_dir: String,
+    #[serde(default)]
+    pub ask_download_save_as: bool,
 }
 
 impl Default for StoredSettings {
@@ -358,6 +360,7 @@ impl Default for StoredSettings {
             block_popups: false,
             filter_refresh_interval: FilterRefreshInterval::Manual,
             downloads_dir: String::new(),
+            ask_download_save_as: false,
         }
     }
 }
@@ -614,6 +617,7 @@ mod tests {
                 block_popups: true,
                 filter_refresh_interval: FilterRefreshInterval::Daily,
                 downloads_dir: r"C:\Downloads\Rune".into(),
+                ask_download_save_as: true,
             },
             session: StoredSession {
                 active: 1,
@@ -665,6 +669,7 @@ mod tests {
             FilterRefreshInterval::Manual
         );
         assert!(parsed.settings.downloads_dir.is_empty());
+        assert!(!parsed.settings.ask_download_save_as);
         assert!(parsed.extensions.is_empty());
         let legacy_ext = r#"{"extensions":[{"id":"ext-1","name":"Hello","version":"1.0.0","install_path":"C:\\ext"}]}"#;
         let parsed_ext: Profile = serde_json::from_str(legacy_ext).expect("legacy extension");
@@ -739,6 +744,7 @@ mod tests {
         assert_eq!(parsed.settings.font_size, FontSizeChoice::Medium);
         assert!(!parsed.settings.https_only);
         assert!(parsed.settings.downloads_dir.is_empty());
+        assert!(!parsed.settings.ask_download_save_as);
 
         let bad_search = r#"{"settings":{"search_engine_url":"not-a-template"}}"#;
         let parsed = import_profile_json(bad_search).expect("bad search");

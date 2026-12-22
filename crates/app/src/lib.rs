@@ -133,6 +133,7 @@ pub struct BrowserSettings {
     pub block_popups: bool,
     pub filter_refresh_interval: profile::FilterRefreshInterval,
     pub downloads_dir: TextEdit,
+    pub ask_download_save_as: bool,
 }
 
 impl BrowserSettings {
@@ -153,6 +154,7 @@ impl BrowserSettings {
             block_popups: false,
             filter_refresh_interval: profile::FilterRefreshInterval::Manual,
             downloads_dir: TextEdit::new(""),
+            ask_download_save_as: false,
         }
     }
 }
@@ -699,6 +701,12 @@ impl State {
         self.persist_if_changed();
     }
 
+    pub fn set_ask_download_save_as(&mut self, enabled: bool) {
+        self.settings.ask_download_save_as = enabled;
+        self.push_engine_settings();
+        self.persist_if_changed();
+    }
+
     fn push_engine_settings(&mut self) {
         let zoom = f64::from(self.settings.default_zoom_percent) / 100.0;
         self.engine.set_zoom_factor(zoom);
@@ -712,6 +720,8 @@ impl State {
         } else {
             Some(PathBuf::from(dir))
         });
+        self.engine
+            .set_ask_download_save_as(self.settings.ask_download_save_as);
     }
 
     pub fn set_settings_section(&mut self, section: SettingsSection) {
@@ -899,6 +909,7 @@ impl State {
         self.settings.block_popups = defaults.block_popups;
         self.settings.filter_refresh_interval = defaults.filter_refresh_interval;
         self.settings.downloads_dir = TextEdit::new(defaults.downloads_dir);
+        self.settings.ask_download_save_as = defaults.ask_download_save_as;
         self.committed_search = defaults.search_engine_url;
         self.settings_search_error = None;
         self.settings_confirm = None;
@@ -1292,6 +1303,7 @@ impl State {
         self.settings.block_popups = saved.settings.block_popups;
         self.settings.filter_refresh_interval = saved.settings.filter_refresh_interval;
         self.settings.downloads_dir = TextEdit::new(saved.settings.downloads_dir);
+        self.settings.ask_download_save_as = saved.settings.ask_download_save_as;
         self.settings_search_error = None;
         self.push_engine_settings();
         self.adblocker.set_enabled(self.settings.adblock_enabled);
@@ -1396,6 +1408,7 @@ impl State {
                 block_popups: self.settings.block_popups,
                 filter_refresh_interval: self.settings.filter_refresh_interval,
                 downloads_dir: self.settings.downloads_dir.text.trim().to_string(),
+                ask_download_save_as: self.settings.ask_download_save_as,
             },
             session: profile::StoredSession {
                 active: self.active,
@@ -2590,6 +2603,7 @@ mod tests {
         assert!(rt.find("settings-startup").is_some());
         assert!(rt.find("settings-search-preset").is_some());
         assert!(rt.find("settings-downloads-dir").is_some());
+        assert!(rt.find("settings-ask-download-save-as").is_some());
         assert!(rt.find("settings-default-browser").is_some());
         assert!(rt.find("settings-default-browser-status").is_some());
         assert!(rt.find("settings-theme").is_none());
@@ -2708,6 +2722,7 @@ mod tests {
             profile::FilterRefreshInterval::Manual
         );
         assert!(state.settings.downloads_dir.text.is_empty());
+        assert!(!state.settings.ask_download_save_as);
         assert_eq!(state.settings.homepage.text, DEFAULT_HOME);
         assert_eq!(
             state.settings.search_preset,
@@ -3439,6 +3454,7 @@ mod tests {
         state.set_filter_refresh_interval(profile::FilterRefreshInterval::Weekly);
         state.settings.downloads_dir = TextEdit::new(r"C:\Downloads\Rune");
         state.commit_downloads_dir();
+        state.set_ask_download_save_as(true);
         assert_eq!(state.engine.zoom_factor(), 1.25);
         assert_eq!(state.engine.font_size_percent(), 110);
         assert!(state.engine.https_only());
@@ -3447,6 +3463,7 @@ mod tests {
             state.engine.download_dir(),
             Some(std::path::PathBuf::from(r"C:\Downloads\Rune"))
         );
+        assert!(state.engine.ask_download_save_as());
 
         state.navigate_active("http://example.com/docs".into());
         drain(&mut state);
@@ -3473,6 +3490,8 @@ mod tests {
             profile::FilterRefreshInterval::Weekly
         );
         assert_eq!(restored.settings.downloads_dir.text, r"C:\Downloads\Rune");
+        assert!(restored.settings.ask_download_save_as);
+        assert!(restored.engine.ask_download_save_as());
         assert_eq!(restored.engine.zoom_factor(), 1.25);
         let _ = std::fs::remove_dir_all(&dir);
     }

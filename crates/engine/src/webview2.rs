@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -31,14 +31,22 @@ use webview2_com::{
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
-use windows::Win32::Foundation::{HWND, RECT, RPC_E_CHANGED_MODE};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IStream};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, RECT, RPC_E_CHANGED_MODE};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, IStream,
+};
+use windows::Win32::UI::Shell::{
+    FOLDERID_Downloads, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT,
+    FOS_PATHMUSTEXIST, FileSaveDialog, IFileSaveDialog, IShellItem, KF_FLAG_DEFAULT,
+    SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
+};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
+use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR};
 
 use crate::{
-    BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, TabId, dedupe_download_path,
-    font_size_script, should_block_http_navigation, should_open_new_tab,
+    BrowserEngine, ContextMenuEntry, DownloadStartPlan, EngineCommand, EngineEvent, TabId,
+    font_size_script, plan_download_start, should_block_http_navigation, should_open_new_tab,
 };
 
 struct Shared {
@@ -55,6 +63,7 @@ struct Shared {
     https_only: RefCell<bool>,
     block_popups: RefCell<bool>,
     download_dir: RefCell<Option<PathBuf>>,
+    ask_download_save_as: RefCell<bool>,
 }
 
 impl Shared {
@@ -123,6 +132,7 @@ impl WebView2Engine {
                 https_only: RefCell::new(false),
                 block_popups: RefCell::new(false),
                 download_dir: RefCell::new(None),
+                ask_download_save_as: RefCell::new(false),
             }),
             pending_create: Vec::new(),
         })
@@ -491,11 +501,12 @@ impl WebView2Engine {
             // DownloadStarting lives on ICoreWebView2_4 (per webview, not the environment).
             if let Ok(webview4) = webview.clone().cast::<ICoreWebView2_4>() {
                 let dl_shared = Rc::clone(&shared);
+                let dl_hwnd = self.tabs.get(&tab).and_then(|live| hwnd_of(&live.view));
                 webview4
                     .add_DownloadStarting(
                         &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                             let Some(args) = args else { return Ok(()) };
-                            apply_download_dir(&args, &dl_shared);
+                            apply_download_start(&args, &dl_shared, dl_hwnd);
                             Ok(())
                         })),
                         &mut token,
@@ -723,6 +734,10 @@ impl BrowserEngine for WebView2Engine {
         *self.shared.download_dir.borrow_mut() = dir;
     }
 
+    fn set_ask_download_save_as(&mut self, enabled: bool) {
+        *self.shared.ask_download_save_as.borrow_mut() = enabled;
+    }
+
     fn zoom_factor(&self) -> f64 {
         *self.shared.zoom_factor.borrow()
     }
@@ -741,6 +756,10 @@ impl BrowserEngine for WebView2Engine {
 
     fn download_dir(&self) -> Option<PathBuf> {
         self.shared.download_dir.borrow().clone()
+    }
+
+    fn ask_download_save_as(&self) -> bool {
+        *self.shared.ask_download_save_as.borrow()
     }
 }
 
@@ -828,13 +847,11 @@ fn apply_zoom(controller: &ICoreWebView2Controller, factor: f64) {
     }
 }
 
-fn apply_download_dir(args: &ICoreWebView2DownloadStartingEventArgs, shared: &Shared) {
-    let Some(dir) = shared.download_dir.borrow().clone() else {
-        return;
-    };
-    if let Err(_err) = std::fs::create_dir_all(&dir) {
-        // SetResultFilePath still runs; WebView2 reports a failed download if the folder is missing.
-    }
+fn apply_download_start(
+    args: &ICoreWebView2DownloadStartingEventArgs,
+    shared: &Shared,
+    owner: Option<HWND>,
+) {
     // SAFETY: `args` is the live DownloadStarting args delivered on the UI thread.
     let suggested = unsafe {
         uri_of(|| {
@@ -843,12 +860,60 @@ fn apply_download_dir(args: &ICoreWebView2DownloadStartingEventArgs, shared: &Sh
             Ok(path)
         })
     };
-    let file_name = PathBuf::from(&suggested)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("download")
-        .to_string();
-    let dest = dedupe_download_path(&dir, &file_name);
+    let dir = shared.download_dir.borrow().clone();
+    let plan = plan_download_start(
+        *shared.ask_download_save_as.borrow(),
+        dir.as_deref(),
+        &suggested,
+    );
+    match plan {
+        DownloadStartPlan::Default => {}
+        DownloadStartPlan::AutoSave(dest) => set_download_path(args, &dest),
+        DownloadStartPlan::Ask {
+            file_name,
+            initial_dir,
+        } => {
+            // SAFETY: `args` is the live DownloadStarting args on the UI thread.
+            let deferral = unsafe { args.GetDeferral().ok() };
+            let initial = initial_dir.or_else(system_downloads_dir);
+            match pick_save_path(owner, &file_name, initial.as_deref()) {
+                SavePick::Path(path) => {
+                    set_download_handled(args);
+                    set_download_path(args, &path);
+                }
+                SavePick::Cancelled => {
+                    set_download_handled(args);
+                    // SAFETY: `args` is the live DownloadStarting args on the UI thread.
+                    unsafe {
+                        if args.SetCancel(true).is_err() {
+                            // The download may still surface in the default UI if cancel fails.
+                        }
+                    }
+                }
+                SavePick::Failed => {
+                    if let Some(dir) = dir.as_deref() {
+                        set_download_path(args, &crate::dedupe_download_path(dir, &file_name));
+                    }
+                }
+            }
+            if let Some(deferral) = deferral {
+                // SAFETY: `deferral` was returned by GetDeferral on these args.
+                unsafe {
+                    if deferral.Complete().is_err() {
+                        // WebView2 continues the download if Complete fails.
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn set_download_path(args: &ICoreWebView2DownloadStartingEventArgs, dest: &Path) {
+    if let Some(parent) = dest.parent()
+        && let Err(_err) = std::fs::create_dir_all(parent)
+    {
+        // SetResultFilePath still runs; WebView2 reports a failed download if the folder is missing.
+    }
     let dest_text = dest.to_string_lossy();
     // SAFETY: `args` is the live DownloadStarting args; `dest_text` lives for the call.
     unsafe {
@@ -859,6 +924,91 @@ fn apply_download_dir(args: &ICoreWebView2DownloadStartingEventArgs, shared: &Sh
             // Default save location remains if the path cannot be set.
         }
     }
+}
+
+fn set_download_handled(args: &ICoreWebView2DownloadStartingEventArgs) {
+    // SAFETY: `args` is the live DownloadStarting args on the UI thread.
+    unsafe {
+        if args.SetHandled(true).is_err() {
+            // Default download UI may still appear if Handled cannot be set.
+        }
+    }
+}
+
+enum SavePick {
+    Path(PathBuf),
+    Cancelled,
+    Failed,
+}
+
+fn pick_save_path(owner: Option<HWND>, file_name: &str, initial_dir: Option<&Path>) -> SavePick {
+    // SAFETY: COM is initialized on this UI thread. The dialog is modal and
+    // released when `dialog` drops. Shell item paths are CoTaskMem strings.
+    unsafe {
+        let dialog: IFileSaveDialog =
+            match CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) {
+                Ok(dialog) => dialog,
+                Err(_) => return SavePick::Failed,
+            };
+        let options =
+            FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+        if dialog.SetOptions(options).is_err() {
+            // The dialog still opens with the runtime defaults.
+        }
+        if dialog.SetFileName(&HSTRING::from(file_name)).is_err() {
+            // The user can still type a name.
+        }
+        if dialog.SetTitle(&HSTRING::from("Save download")).is_err() {
+            // The default dialog title remains.
+        }
+        if let Some(dir) = initial_dir {
+            let dir_text = dir.to_string_lossy();
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                &HSTRING::from(dir_text.as_ref()),
+                None,
+            ) && dialog.SetFolder(&item).is_err()
+            {
+                // The dialog opens in the last folder if SetFolder fails.
+            }
+        }
+        if let Err(err) = dialog.Show(owner) {
+            if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                return SavePick::Cancelled;
+            }
+            return SavePick::Failed;
+        }
+        let Ok(item) = dialog.GetResult() else {
+            return SavePick::Failed;
+        };
+        match item.GetDisplayName(SIGDN_FILESYSPATH) {
+            Ok(path) => match pwstr_to_path(path) {
+                Some(path) => SavePick::Path(path),
+                None => SavePick::Failed,
+            },
+            Err(_) => SavePick::Failed,
+        }
+    }
+}
+
+fn system_downloads_dir() -> Option<PathBuf> {
+    // SAFETY: SHGetKnownFolderPath allocates a CoTaskMem PWSTR that `pwstr_to_path` frees.
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;
+        pwstr_to_path(path)
+    }
+}
+
+fn pwstr_to_path(ptr: PWSTR) -> Option<PathBuf> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: `ptr` is a CoTaskMem PWSTR from a Shell API on this thread.
+    let text = unsafe { ptr.to_string().ok() };
+    // SAFETY: `ptr` was allocated by the Shell API and is freed once here.
+    unsafe {
+        CoTaskMemFree(Some(ptr.0 as *const _));
+    }
+    text.filter(|text| !text.is_empty()).map(PathBuf::from)
 }
 
 fn navigate(webview: &ICoreWebView2, url: &str) {

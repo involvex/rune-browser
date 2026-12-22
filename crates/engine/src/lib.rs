@@ -186,6 +186,7 @@ pub trait BrowserEngine {
     fn set_https_only(&mut self, _enabled: bool) {}
     fn set_block_popups(&mut self, _enabled: bool) {}
     fn set_download_dir(&mut self, _dir: Option<PathBuf>) {}
+    fn set_ask_download_save_as(&mut self, _enabled: bool) {}
     fn zoom_factor(&self) -> f64 {
         1.0
     }
@@ -200,6 +201,52 @@ pub trait BrowserEngine {
     }
     fn download_dir(&self) -> Option<PathBuf> {
         None
+    }
+    fn ask_download_save_as(&self) -> bool {
+        false
+    }
+}
+
+/// Suggested download file name from a WebView2 `ResultFilePath`.
+pub fn download_file_name(suggested_path: &str) -> String {
+    Path::new(suggested_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("download")
+        .to_string()
+}
+
+/// How the host should handle a download that is about to start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadStartPlan {
+    /// Leave the WebView2 default path and download UI.
+    Default,
+    /// Write to this path without prompting (already de-duplicated).
+    AutoSave(PathBuf),
+    /// Prompt with a Save dialog using this name and optional starting folder.
+    Ask {
+        file_name: String,
+        initial_dir: Option<PathBuf>,
+    },
+}
+
+/// Choose auto-save, save-as, or the engine default for a starting download.
+pub fn plan_download_start(
+    ask_save_as: bool,
+    download_dir: Option<&Path>,
+    suggested_path: &str,
+) -> DownloadStartPlan {
+    let file_name = download_file_name(suggested_path);
+    if ask_save_as {
+        return DownloadStartPlan::Ask {
+            file_name,
+            initial_dir: download_dir.map(Path::to_path_buf),
+        };
+    }
+    match download_dir {
+        Some(dir) => DownloadStartPlan::AutoSave(dedupe_download_path(dir, &file_name)),
+        None => DownloadStartPlan::Default,
     }
 }
 
@@ -395,6 +442,48 @@ mod tests {
         assert_eq!(third, dir.join("report (2).pdf"));
         let nested = dedupe_download_path(&dir, r"C:\tmp\notes.txt");
         assert_eq!(nested, dir.join("notes.txt"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_download_start_asks_autosaves_or_defaults() {
+        assert_eq!(
+            download_file_name(r"C:\Users\me\Downloads\report.pdf"),
+            "report.pdf"
+        );
+        assert_eq!(download_file_name(""), "download");
+        assert_eq!(
+            plan_download_start(false, None, r"C:\tmp\a.bin"),
+            DownloadStartPlan::Default
+        );
+        assert_eq!(
+            plan_download_start(true, None, r"C:\tmp\a.bin"),
+            DownloadStartPlan::Ask {
+                file_name: "a.bin".into(),
+                initial_dir: None,
+            }
+        );
+        assert_eq!(
+            plan_download_start(true, Some(Path::new(r"C:\Downloads\Rune")), "photo.png"),
+            DownloadStartPlan::Ask {
+                file_name: "photo.png".into(),
+                initial_dir: Some(PathBuf::from(r"C:\Downloads\Rune")),
+            }
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "rune-engine-plan-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        fs::write(dir.join("report.pdf"), b"one").expect("seed");
+        assert_eq!(
+            plan_download_start(false, Some(&dir), "report.pdf"),
+            DownloadStartPlan::AutoSave(dir.join("report (1).pdf"))
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

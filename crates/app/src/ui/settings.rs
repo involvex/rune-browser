@@ -201,7 +201,22 @@ fn general_section(s: &State, k: &Kit) -> El {
                 .key("settings-downloads-dir"),
         )
         .child(
-            text("Empty uses the system default download folder. Files save automatically; a repeated name gets a (1) suffix.")
+            text("Empty uses the system default download folder. When save-as is off, files save automatically; a repeated name gets a (1) suffix.")
+                .font(FONT_UI)
+                .color(k.c.text_muted),
+        )
+        .child(
+            Switch::new(s.settings.ask_download_save_as)
+                .label("Ask where to save each file")
+                .on_toggle(|s: &mut State| {
+                    let next = !s.settings.ask_download_save_as;
+                    s.set_ask_download_save_as(next);
+                })
+                .build(k)
+                .key("settings-ask-download-save-as"),
+        )
+        .child(
+            text("Opens a Save dialog for each download. The downloads folder is the starting location when it is set.")
                 .font(FONT_UI)
                 .color(k.c.text_muted),
         )
