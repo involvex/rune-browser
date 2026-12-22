@@ -223,10 +223,9 @@ pub fn url_host(url: &str) -> Option<String> {
     let lower = url.to_ascii_lowercase();
     let rest = if let Some(rest) = lower.strip_prefix("https://") {
         &url[url.len() - rest.len()..]
-    } else if let Some(rest) = lower.strip_prefix("http://") {
-        &url[url.len() - rest.len()..]
     } else {
-        return None;
+        let rest = lower.strip_prefix("http://")?;
+        &url[url.len() - rest.len()..]
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     let hostport = authority.rsplit('@').next().unwrap_or(authority);

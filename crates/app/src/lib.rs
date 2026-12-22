@@ -1110,11 +1110,9 @@ impl State {
         let mut any_enabled = false;
         for list in self.filter_lists.iter().filter(|item| item.enabled) {
             any_enabled = true;
-            match self.filter_list_updated_ms(&list.id) {
-                Some(updated) => {
-                    oldest = Some(oldest.map_or(updated, |prev| prev.min(updated)));
-                }
-                None => return None,
+            {
+                let updated = self.filter_list_updated_ms(&list.id)?;
+                oldest = Some(oldest.map_or(updated, |prev| prev.min(updated)));
             }
         }
         if any_enabled { oldest } else { Some(u64::MAX) }
