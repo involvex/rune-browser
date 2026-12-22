@@ -1,0 +1,12 @@
+# Changelog
+
+## [0.1.2] - 2026-12-22
+
+### Features
+- feat(extensions): add first-party content-script extensions
+- feat(engine): add WebView2 JS bridge after Android NativeView no-go
+- feat(settings): sectioned settings menu with startup, search presets, privacy and data controls
+- feat(release): add PowerShell release script and changelog generation
+
+### Docs
+- docs: add ROADMAP.md and point AGENTS.md to it
