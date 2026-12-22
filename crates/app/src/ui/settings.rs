@@ -1,16 +1,323 @@
 use rune::{El, ScrollSpec, TextStyle, col, row, text};
 use rune_kit::{
-    Button, IconButton, IconButtonVariant, Kit, ListRow, SegmentedControl, Switch, TextInput,
-    glyphs,
+    Button, ButtonVariant, IconButton, IconButtonVariant, Kit, ListRow, SegmentedControl, Switch,
+    TextInput, glyphs,
 };
 
-use crate::State;
 use crate::profile::{format_visited, now_ms};
+use crate::{SettingsAction, SettingsSection, State};
 
 const FONT_TITLE: TextStyle = TextStyle::new(18.0, 620.0).lh(24.0);
 const FONT_UI: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 
+const SECTIONS: &[(&str, &str, SettingsSection)] = &[
+    ("settings-nav-general", "General", SettingsSection::General),
+    (
+        "settings-nav-appearance",
+        "Appearance",
+        SettingsSection::Appearance,
+    ),
+    ("settings-nav-privacy", "Privacy", SettingsSection::Privacy),
+    ("settings-nav-data", "Data", SettingsSection::Data),
+    (
+        "settings-nav-advanced",
+        "Advanced",
+        SettingsSection::Advanced,
+    ),
+];
+
 pub fn pane(s: &State, k: &Kit) -> El {
+    let mut nav = row().key("settings-nav").w_full().gap(6.0);
+    for (key, label, section) in SECTIONS {
+        let selected = s.settings_section == *section;
+        let section = *section;
+        nav = nav.child(
+            Button::new(*label)
+                .variant(if selected {
+                    ButtonVariant::Neutral
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .pressed(selected)
+                .on_press(move |s: &mut State| s.set_settings_section(section))
+                .build(k)
+                .key(*key),
+        );
+    }
+
+    let mut body = col()
+        .key("settings-body")
+        .w_full()
+        .gap(14.0)
+        .child(text("Settings").font(FONT_TITLE).color(k.c.text_base))
+        .child(nav);
+
+    body = body.child(match s.settings_section {
+        SettingsSection::General => general_section(s, k),
+        SettingsSection::Appearance => appearance_section(s, k),
+        SettingsSection::Privacy => privacy_section(s, k),
+        SettingsSection::Data => data_section(s, k),
+        SettingsSection::Advanced => advanced_section(s, k),
+    });
+
+    body = body.child(
+        row()
+            .key("settings-footer")
+            .gap(8.0)
+            .child(
+                Button::new("History")
+                    .on_press(|s: &mut State| s.pane = crate::SidebarPane::History)
+                    .build(k)
+                    .key("settings-history"),
+            )
+            .child(
+                Button::new("Bookmarks")
+                    .on_press(|s: &mut State| s.pane = crate::SidebarPane::Bookmarks)
+                    .build(k)
+                    .key("settings-bookmarks"),
+            )
+            .child(
+                Button::new("Back to browsing")
+                    .on_press(|s: &mut State| s.pane = crate::SidebarPane::None)
+                    .build(k)
+                    .key("settings-close"),
+            ),
+    );
+
+    let scroller = col()
+        .key("settings-scroll")
+        .w_full()
+        .grow(1.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(body);
+
+    col()
+        .key("settings-pane")
+        .w_full()
+        .h_full()
+        .padding(24.0)
+        .gap(14.0)
+        .fill(k.c.layer_01)
+        .child(k.scroll_bar(scroller))
+}
+
+fn section_col(key: &'static str) -> El {
+    col().key(key).w_full().gap(14.0)
+}
+
+fn general_section(s: &State, k: &Kit) -> El {
+    let custom = s.settings.search_preset == crate::SearchEnginePreset::Custom;
+    let search_error = s.settings_search_error.clone().unwrap_or_default();
+    section_col("settings-section-general")
+        .child(text("Homepage").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            TextInput::new(&s.settings.homepage)
+                .width(None)
+                .label("Homepage")
+                .on_edit(|s: &mut State| &mut s.settings.homepage)
+                .build(k)
+                .key("settings-home"),
+        )
+        .child(text("New tab").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            SegmentedControl::new(
+                &["New tab page", "Homepage"],
+                Some(s.settings.new_tab_behavior.index()),
+            )
+            .key("settings-new-tab")
+            .label("New tab")
+            .fit()
+            .on_pick(|s: &mut State, index, _| {
+                s.set_new_tab_behavior(crate::NewTabBehavior::from_index(index));
+            })
+            .build(k),
+        )
+        .child(text("On startup").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            SegmentedControl::new(
+                &["Restore tabs", "Homepage"],
+                Some(s.settings.startup_behavior.index()),
+            )
+            .key("settings-startup")
+            .label("On startup")
+            .fit()
+            .on_pick(|s: &mut State, index, _| {
+                s.set_startup_behavior(crate::StartupBehavior::from_index(index));
+            })
+            .build(k),
+        )
+        .child(text("Search engine").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            SegmentedControl::new(
+                &crate::SearchEnginePreset::LABELS,
+                Some(s.settings.search_preset.index()),
+            )
+            .key("settings-search-preset")
+            .label("Search engine")
+            .fit()
+            .on_pick(|s: &mut State, index, _| {
+                s.apply_search_preset(crate::SearchEnginePreset::from_index(index));
+            })
+            .build(k),
+        )
+        .child(
+            text("Search engine URL (`{}` is the query)")
+                .font(FONT_UI)
+                .color(k.c.text_muted),
+        )
+        .child(
+            TextInput::new(&s.settings.search_engine_url)
+                .width(None)
+                .label("Search engine URL")
+                .read_only(!custom)
+                .on_edit(|s: &mut State| &mut s.settings.search_engine_url)
+                .on_submit(|s: &mut State, _| s.commit_search_template())
+                .build(k)
+                .key("settings-search"),
+        )
+        .child(
+            text(search_error)
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-search-error"),
+        )
+}
+
+fn appearance_section(s: &State, k: &Kit) -> El {
+    section_col("settings-section-appearance")
+        .child(text("Appearance").font(FONT_UI).color(k.c.text_muted))
+        .child(
+            SegmentedControl::new(&["System", "Light", "Dark"], Some(s.settings.theme.index()))
+                .key("settings-theme")
+                .label("Theme")
+                .fit()
+                .on_pick(|s: &mut State, index, _| {
+                    s.set_theme(crate::profile::ThemeChoice::from_index(index));
+                })
+                .build(k),
+        )
+}
+
+fn privacy_section(s: &State, k: &Kit) -> El {
+    let mut body = section_col("settings-section-privacy")
+        .child(
+            Switch::new(s.settings.adblock_enabled)
+                .label("Block ads and trackers")
+                .on_toggle(|s: &mut State| {
+                    let next = !s.settings.adblock_enabled;
+                    s.set_adblock_enabled(next);
+                })
+                .build(k)
+                .key("settings-adblock"),
+        )
+        .child(
+            Switch::new(s.settings.block_cosmetic)
+                .label("Hide cosmetic ads")
+                .on_toggle(|s: &mut State| {
+                    let next = !s.settings.block_cosmetic;
+                    s.set_cosmetic_enabled(next);
+                })
+                .build(k)
+                .key("settings-cosmetic"),
+        )
+        .child(text("Paused sites").font(FONT_UI).color(k.c.text_muted));
+
+    if s.settings.paused_hosts.is_empty() {
+        body = body.child(
+            text("Sites paused from the shield appear here.")
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-paused-empty"),
+        );
+    } else {
+        let mut list = col().key("settings-paused-list").w_full().gap(6.0);
+        for (index, host) in s.settings.paused_hosts.iter().enumerate() {
+            let remove_host = host.clone();
+            list = list.child(
+                ListRow::new(host.clone())
+                    .key(format!("settings-paused-{index}"))
+                    .description("Ad blocking is paused on this host")
+                    .trailing(
+                        IconButton::new(&glyphs::CLOSE)
+                            .variant(IconButtonVariant::Ghost)
+                            .label("Resume blocking")
+                            .on_press(move |s: &mut State| s.remove_paused_host(&remove_host))
+                            .build(k)
+                            .key(format!("settings-paused-remove-{index}")),
+                    )
+                    .build(k),
+            );
+        }
+        body = body.child(list);
+    }
+    body
+}
+
+fn data_section(s: &State, k: &Kit) -> El {
+    let mut body = section_col("settings-section-data")
+        .child(data_action(
+            s,
+            k,
+            SettingsAction::ClearHistory,
+            "settings-clear-history",
+            format!("Clear history ({})", s.history.len()),
+            "Confirm clear history",
+        ))
+        .child(data_action(
+            s,
+            k,
+            SettingsAction::ClearBookmarks,
+            "settings-clear-bookmarks",
+            format!("Clear bookmarks ({})", s.bookmarks.len()),
+            "Confirm clear bookmarks",
+        ))
+        .child(data_action(
+            s,
+            k,
+            SettingsAction::ResetSettings,
+            "settings-reset",
+            "Reset settings".into(),
+            "Confirm reset settings",
+        ));
+    if s.settings_confirm.is_some() {
+        body = body.child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut State| s.cancel_settings_action())
+                .build(k)
+                .key("settings-confirm-cancel"),
+        );
+    }
+    body
+}
+
+fn data_action(
+    s: &State,
+    k: &Kit,
+    action: SettingsAction,
+    key: &'static str,
+    label: String,
+    confirm_label: &'static str,
+) -> El {
+    let confirming = s.settings_confirm == Some(action);
+    Button::new(if confirming {
+        confirm_label
+    } else {
+        label.as_str()
+    })
+    .variant(if confirming {
+        ButtonVariant::Danger
+    } else {
+        ButtonVariant::Neutral
+    })
+    .on_press(move |s: &mut State| s.request_settings_action(action))
+    .build(k)
+    .key(key)
+}
+
+fn advanced_section(s: &State, k: &Kit) -> El {
     let mut lists = col().key("settings-filter-list").w_full().gap(6.0);
     for (index, list) in s.filter_lists.iter().enumerate() {
         let id = list.id.clone();
@@ -54,62 +361,7 @@ pub fn pane(s: &State, k: &Kit) -> El {
         s.filter_status.clone()
     };
 
-    let body = col()
-        .key("settings-body")
-        .w_full()
-        .gap(14.0)
-        .child(text("Settings").font(FONT_TITLE).color(k.c.text_base))
-        .child(text("Appearance").font(FONT_UI).color(k.c.text_muted))
-        .child(
-            SegmentedControl::new(&["System", "Light", "Dark"], Some(s.settings.theme.index()))
-                .key("settings-theme")
-                .label("Theme")
-                .fit()
-                .on_pick(|s: &mut State, index, _| {
-                    s.set_theme(crate::profile::ThemeChoice::from_index(index));
-                })
-                .build(k),
-        )
-        .child(
-            Switch::new(s.settings.adblock_enabled)
-                .label("Block ads and trackers")
-                .on_toggle(|s: &mut State| {
-                    let next = !s.settings.adblock_enabled;
-                    s.set_adblock_enabled(next);
-                })
-                .build(k)
-                .key("settings-adblock"),
-        )
-        .child(
-            Switch::new(s.settings.block_cosmetic)
-                .label("Hide cosmetic ads")
-                .on_toggle(|s: &mut State| {
-                    let next = !s.settings.block_cosmetic;
-                    s.set_cosmetic_enabled(next);
-                })
-                .build(k)
-                .key("settings-cosmetic"),
-        )
-        .child(
-            text("Search engine URL (`{}` is the query)")
-                .font(FONT_UI)
-                .color(k.c.text_muted),
-        )
-        .child(
-            TextInput::new(&s.settings.search_engine_url)
-                .width(None)
-                .on_edit(|s: &mut State| &mut s.settings.search_engine_url)
-                .build(k)
-                .key("settings-search"),
-        )
-        .child(text("Homepage").font(FONT_UI).color(k.c.text_muted))
-        .child(
-            TextInput::new(&s.settings.homepage)
-                .width(None)
-                .on_edit(|s: &mut State| &mut s.settings.homepage)
-                .build(k)
-                .key("settings-home"),
-        )
+    section_col("settings-section-advanced")
         .child(text("Filter lists").font(FONT_TITLE).color(k.c.text_base))
         .child(
             text(status)
@@ -137,6 +389,7 @@ pub fn pane(s: &State, k: &Kit) -> El {
         .child(
             TextInput::new(&s.filter_list_draft)
                 .width(None)
+                .label("Custom list URL")
                 .placeholder("https://example.com/list.txt")
                 .on_edit(|s: &mut State| &mut s.filter_list_draft)
                 .on_submit(|s: &mut State, _| s.add_filter_list_from_draft())
@@ -156,44 +409,16 @@ pub fn pane(s: &State, k: &Kit) -> El {
                 .color(k.c.text_muted)
                 .key("settings-filter-error")
         })
+        .child(text("About").font(FONT_TITLE).color(k.c.text_base))
         .child(
-            row()
-                .gap(8.0)
-                .child(
-                    Button::new("History")
-                        .on_press(|s: &mut State| s.pane = crate::SidebarPane::History)
-                        .build(k)
-                        .key("settings-history"),
-                )
-                .child(
-                    Button::new("Bookmarks")
-                        .on_press(|s: &mut State| s.pane = crate::SidebarPane::Bookmarks)
-                        .build(k)
-                        .key("settings-bookmarks"),
-                )
-                .child(
-                    Button::new("Back to browsing")
-                        .on_press(|s: &mut State| s.pane = crate::SidebarPane::None)
-                        .build(k)
-                        .key("settings-close"),
-                ),
-        );
-
-    let scroller = col()
-        .key("settings-scroll")
-        .w_full()
-        .grow(1.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(body);
-
-    col()
-        .key("settings-pane")
-        .w_full()
-        .h_full()
-        .padding(24.0)
-        .gap(14.0)
-        .fill(k.c.layer_01)
-        .child(k.scroll_bar(scroller))
+            text(format!(
+                "Rune Browser {} · {} {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ))
+            .font(FONT_UI)
+            .color(k.c.text_muted)
+            .key("settings-about"),
+        )
 }

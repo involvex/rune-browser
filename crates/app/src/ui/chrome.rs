@@ -52,7 +52,7 @@ pub fn tab_strip(s: &State, k: &Kit, viewport: Option<f32>) -> El {
         .variant(IconButtonVariant::Ghost)
         .label("New tab")
         .help("New tab")
-        .on_press(|s: &mut State| s.open_tab(None))
+        .on_press(|s: &mut State| s.open_new_tab())
         .build(k)
         .key("new-tab");
     let mut strip = TabStrip::<State>::new("tabs", TabOrientation::Horizontal)

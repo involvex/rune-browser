@@ -37,7 +37,7 @@
 
 ## Current work
 
-- See `ROADMAP.md`. Next Now item: Extended Settings Menu. Android is a gated spike. Extensions are a first-party Rune API, not Chrome MV2/MV3.
+- See `ROADMAP.md`. Next Now item: Android spike (go / no-go). Extensions are a first-party Rune API, not Chrome MV2/MV3.
 
 ## Skills
 
@@ -53,3 +53,4 @@
 - The desktop profile lives in `profile.json` under the Rune app-state dir (`%LOCALAPPDATA%\rune-browser` on Windows). Headless `State::default()` stays in-memory unless `enable_persistence` is called.
 - Filter lists cache under `%LOCALAPPDATA%\rune-browser\adblock`. Desktop calls `enable_filter_lists`; headless tests do not download lists.
 - Theme is `system`, `light`, or `dark` on `settings.theme` in `profile.json`. `system` follows the OS; missing values stay `system`.
+- Startup is `restore_tabs` or `homepage`; new-tab is `new_tab_page` or `homepage`; `search_preset` is `duckduckgo`, `google`, `bing`, `brave`, or `custom`. Legacy profiles keep restore-tabs / new-tab-page / DuckDuckGo defaults.
