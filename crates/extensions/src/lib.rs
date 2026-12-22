@@ -8,17 +8,22 @@
 mod bundle;
 mod manifest;
 mod matches;
+mod rules;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use bundle::{InjectableExtension, injectable_from_loaded, scripts_for_url};
 pub use manifest::{
-    ContentScript, LoadedExtension, Manifest, RunAt, SENSITIVE_PERMISSIONS, extension_id,
-    is_local_install_path, is_safe_relative_path, is_sensitive_permission, load_from_dir,
-    parse_manifest,
+    ContentScript, LoadedExtension, Manifest, RequestRule, RunAt, SENSITIVE_PERMISSIONS,
+    extension_id, is_local_install_path, is_safe_relative_path, is_sensitive_permission,
+    load_from_dir, parse_manifest,
 };
 pub use matches::{url_matches, url_matches_any};
+pub use rules::{
+    filter_source_for_manifest, filter_source_for_rules, normalize_rule_host, rule_count,
+    rules_apply_to_url, rules_summary, validate_request_rules,
+};
 
 /// Copy a validated extension folder into `dest`.
 pub fn copy_extension_dir(src: &Path, dest: &Path) -> Result<LoadedExtension, String> {
@@ -127,6 +132,9 @@ mod tests {
                 load_from_dir(&fixture(name)).unwrap_or_else(|err| panic!("{name}: {err}"));
             assert!(!loaded.manifest.content_scripts.is_empty());
         }
+        let rules = load_from_dir(&fixture("request-rules")).expect("request-rules");
+        assert!(!rules.manifest.request_rules.is_empty());
+        assert!(filter_source_for_manifest("rules", &rules.manifest).is_some());
         let hello = load_from_dir(&fixture("hello-world")).unwrap();
         let scripts = scripts_for_url(
             "https://example.com/",

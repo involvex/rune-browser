@@ -458,11 +458,12 @@ fn extensions_section(s: &State, k: &Kit) -> El {
                 format!("Permissions: {}", item.permissions.join(", "))
             };
             let state = if item.enabled { "enabled" } else { "disabled" };
+            let rules = s.extension_rule_summary(item);
             list = list.child(
                 ListRow::new(item.name.clone())
                     .key(format!("settings-ext-{index}"))
                     .description(format!(
-                        "{} · {} · {state} · {perms}",
+                        "{} · {} · {state} · {perms} · {rules}",
                         item.version, item.install_path
                     ))
                     .leading(

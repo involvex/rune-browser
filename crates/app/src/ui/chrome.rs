@@ -191,6 +191,26 @@ pub fn toolbar(s: &State, k: &Kit) -> El {
                 .key("settings-button"),
         );
 
+    let enabled = s.enabled_extension_count();
+    let mut extensions = row().gap(2.0).center_y().child(
+        IconButton::new(&icons::PUZZLE)
+            .variant(IconButtonVariant::Ghost)
+            .label("Extensions")
+            .help("Extensions")
+            .pressed(s.extensions_open)
+            .on_press(|s: &mut State| s.toggle_extensions_popup())
+            .build(k)
+            .key("extensions-button"),
+    );
+    if enabled > 0 {
+        extensions = extensions.child(
+            Badge::new(enabled.to_string())
+                .build(k)
+                .key("extensions-count"),
+        );
+    }
+    let library = library.child(extensions);
+
     row()
         .key("toolbar")
         .w_full()

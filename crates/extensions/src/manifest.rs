@@ -28,6 +28,17 @@ pub struct ContentScript {
     pub run_at: RunAt,
 }
 
+/// Declarative block/allow host lists. Empty `matches` means all pages.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestRule {
+    #[serde(default)]
+    pub matches: Vec<String>,
+    #[serde(default)]
+    pub block: Vec<String>,
+    #[serde(default)]
+    pub allow: Vec<String>,
+}
+
 /// Parsed `rune-extension.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -37,6 +48,8 @@ pub struct Manifest {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub content_scripts: Vec<ContentScript>,
+    #[serde(default)]
+    pub request_rules: Vec<RequestRule>,
 }
 
 /// Manifest loaded from an install folder.
@@ -102,9 +115,10 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
     if manifest.version.trim().is_empty() {
         return Err("Extension version is required.".into());
     }
-    if manifest.content_scripts.is_empty() {
-        return Err("At least one content script is required.".into());
+    if manifest.content_scripts.is_empty() && manifest.request_rules.is_empty() {
+        return Err("At least one content script or request rule is required.".into());
     }
+    crate::rules::validate_request_rules(&manifest.request_rules)?;
     for script in &manifest.content_scripts {
         if script.matches.is_empty() {
             return Err("Each content script needs at least one match pattern.".into());
@@ -184,6 +198,17 @@ mod tests {
         )
         .expect("manifest");
         assert_eq!(ok.content_scripts[0].run_at, RunAt::DocumentIdle);
+        assert!(ok.request_rules.is_empty());
+        let rules_only = parse_manifest(
+            r#"{"name":"Rules","version":"1.0.0","request_rules":[{"block":["ads.example"]}]}"#,
+        )
+        .expect("rules-only manifest");
+        assert!(rules_only.content_scripts.is_empty());
+        assert_eq!(rules_only.request_rules[0].block, vec!["ads.example"]);
+        assert!(parse_manifest(
+            r#"{"name":"Rules","version":"1.0.0","request_rules":[{"block":["https://ads.example"]}]}"#
+        )
+        .is_err());
         assert!(parse_manifest(
             r#"{"name":"Hello","version":"1.0.0","content_scripts":[{"matches":["<all_urls>"],"js":["../escape.js"]}]}"#
         )
