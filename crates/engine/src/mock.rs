@@ -28,6 +28,8 @@ pub struct MockEngine {
     waker: Option<Waker>,
     adblocker: Option<Arc<AdBlocker>>,
     pub commands: Vec<EngineCommand>,
+    /// Scripts received through [`EngineCommand::ExecuteScript`], in order.
+    pub executed_scripts: Vec<(TabId, String)>,
 }
 
 impl Default for MockEngine {
@@ -45,7 +47,16 @@ impl MockEngine {
             waker: None,
             adblocker: None,
             commands: Vec::new(),
+            executed_scripts: Vec::new(),
         }
+    }
+
+    /// Push a fake page-to-host message for headless tests.
+    pub fn inject_web_message(&mut self, tab: TabId, json: impl Into<String>) {
+        self.push(EngineEvent::WebMessage {
+            tab,
+            json: json.into(),
+        });
     }
 
     fn push(&mut self, event: EngineEvent) {
@@ -187,6 +198,9 @@ impl BrowserEngine for MockEngine {
             EngineCommand::SetVisible { tab, visible } => {
                 self.tab_mut(tab).visible = visible;
             }
+            EngineCommand::ExecuteScript { tab, script } => {
+                self.executed_scripts.push((tab, script));
+            }
         }
     }
 
@@ -223,5 +237,25 @@ mod tests {
         assert!(events.iter().any(
             |e| matches!(e, EngineEvent::TitleChanged { title, .. } if title == "example.com")
         ));
+    }
+
+    #[test]
+    fn execute_script_records_and_web_message_roundtrips() {
+        let mut engine = MockEngine::new();
+        let tab = TabId(1);
+        engine.send(EngineCommand::ExecuteScript {
+            tab,
+            script: "window.__rune = 1".into(),
+        });
+        assert_eq!(
+            engine.executed_scripts,
+            vec![(tab, "window.__rune = 1".into())]
+        );
+        engine.inject_web_message(tab, r#"{"ok":true}"#);
+        let events = engine.drain_events();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EngineEvent::WebMessage { tab: id, json } if *id == tab && json == r#"{"ok":true}"#
+        )));
     }
 }

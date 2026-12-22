@@ -5,31 +5,9 @@ Rune Browser roadmap. Ship one unchecked `## Now` item at a time. Do not start t
 Locked decisions:
 
 - Extensions: ship a first-party Rune extension API. WebView2 and Android `WebView` have no Chrome extension host (`chrome.*`, MV3 manifests, background service workers). Chrome MV2/MV3 compatibility is out of scope rather than shimmed.
-- Android: timeboxed spike with a go/no-go gate. Commit to an APK MVP only if the spike passes.
+- Android: timeboxed spike with a go/no-go gate. Commit to an APK MVP only if the spike passes. The `668869001c7c` spike was no-go: `NativeView` is an unbacked stub on Android.
 
 ## Now
-
-- [ ] **Android spike (go / no-go).** Timeboxed proof that the pinned Rune rev (`668869001c7c`, kept in lockstep with `rune-kit` and `rune-theme-opencode`) can host a real page engine. Do not start the APK MVP until every gate criterion below passes.
-
-  Deliverables:
-
-  - Scaffold check via `rune doctor` / create-rune-app Android workspace. Confirm what `NativeView` maps to on Android, and how a `WebView` embeds in that hierarchy. `WebView` must stay on the UI thread.
-  - Thin crate `crates/android` mirroring `crates/desktop` (same `State`, persistence, ad-block wiring). `default_profile_dir()` needs an Android branch: current `$LOCALAPPDATA` / `$HOME` fallbacks are meaningless in the Android sandbox. Use the Rune app-state dir.
-  - Backend `crates/engine/src/android_webview.rs` (`#[cfg(target_os = "android")]`). Unsafe / JNI stays in `crates/engine`. Android `WebView` via a JNI / Kotlin host view. `WebViewClient.shouldInterceptRequest` wired to `AdBlocker::check_request`. Lifecycle pause / resume / destroy. Back button maps to history back or pane close. Fullscreen callback.
-  - Responsive chrome: `Cx::safe_area()` and `bottom.max(cx.keyboard_inset())` are already in `crates/app/src/view.rs`. Add a compact toolbar / tab overview for phone widths.
-  - Design the shared JS bridge with this spike so Extensions E1 does not rebuild it: `EngineCommand::ExecuteScript { tab, script }` and `EngineEvent::WebMessage { tab, json }`. WebView2: `ExecuteScript` + `add_WebMessageReceived`. Android: `evaluateJavascript` + `WebMessageListener` / `addJavascriptInterface`. Validate callback timing and document-created injection order (same path as cosmetic ads in `crates/engine/src/webview2.rs`).
-
-  Gate (all must pass):
-
-  - APK builds.
-  - User installs with printed commands. Agents print, never run: `adb install <apk>` then `adb shell am start -n <package>/<activity>`.
-  - Loads an HTTPS page.
-  - Tab switch works.
-  - Ad-block probe (`doubleclick` URL) is blocked.
-  - Profile persists across restart.
-  - `cargo test -p app` stays green headless.
-
-  No-go: assess GeckoView, or move Android to `## Later` and continue Settings / Extensions on desktop.
 
 - [ ] **Rune Extensions E1 (content scripts).** Own API, userscript model. Depends on Extended Settings landing first, and on the shared JS bridge validated by the Android spike (or an equivalent WebView2-only bridge if Android is no-go).
 
@@ -44,7 +22,8 @@ Locked decisions:
 
 ## Later
 
-- [ ] **Android APK MVP** (only if the spike passes). Signing keys never in the repo. CI Android job (JDK / NDK + Rust Android target) as an extra asset on `.github/workflows/release.yml`. Downloads and share intents. Sideload instructions. Play Store only after sideload is solid. State the CI and signing commitment explicitly before starting.
+- [ ] **Android spike (go / no-go) — no-go on Rune `668869001c7c`.** `rune doctor` and pins passed. On this rev, Android `NativeView` is an unbacked stub: `in_window()` stays `false` and `window_handle()` returns `HandleError::Unavailable`. Rune's Android host is a GPU `SurfaceView`; there is no child `View` for `android.webkit.WebView`. Loading an HTTPS page, tab switch, and the `doubleclick` probe cannot pass. GeckoView also needs a live Android `View` parent, so it does not bypass the missing host. Revisit after a Rune pin that backs Android `NativeView` (or an overlay host). The WebView2-only JS bridge (`ExecuteScript` / `WebMessage`) landed so Extensions E1 can proceed on desktop.
+- [ ] **Android APK MVP** (only if a later spike passes). Signing keys never in the repo. CI Android job (JDK / NDK + Rust Android target) as an extra asset on `.github/workflows/release.yml`. Downloads and share intents. Sideload instructions. Play Store only after sideload is solid. State the CI and signing commitment explicitly before starting.
 - [ ] **Extensions E2.** Declarative request rules fed into `AdBlocker` as extra `FilterSource`s. Toolbar button plus Rune-rendered popup / options pane. Context actions.
 - [ ] **Extensions E3.** `.rune-ext.zip` packaging / import with hash display. Developer docs. Optional MV2 / MV3 subset loader scoped as best-effort content scripts only. Documented incompatibilities stay.
 - [ ] **Settings follow-ups, engine-gated.** Default zoom / font size. HTTPS-only mode. Block pop-ups. Filter-list auto-refresh interval. Export / import profile. Downloads directory and save-as. Third-party cookie controls. Default-browser prompt (desktop OS registration).
@@ -57,23 +36,23 @@ Locked decisions:
 - [x] History, bookmarks, persisted settings / session, System / Light / Dark theme.
 - [x] Single-pane Settings: theme, ad-block and cosmetic toggles, search URL, homepage, filter lists.
 - [x] **Extended Settings Menu (v1).** Sectioned Settings: General (homepage, new-tab, startup, search presets plus custom `{}` template), Appearance (theme), Privacy (ad-block, cosmetic, paused hosts), Data (clear history, clear bookmarks, reset settings with two-step confirm), Advanced (filter lists, About version). Zoom/font, HTTPS-only, block-popups, filter auto-refresh interval, and export/import deferred.
+- [x] **WebView2 JS bridge.** `EngineCommand::ExecuteScript` and `EngineEvent::WebMessage` on MockEngine and WebView2 (`ExecuteScript`, `add_WebMessageReceived`). Document-created cosmetic injection stays on `AddScriptToExecuteOnDocumentCreated`. Android spike no-go; this is the E1 fallback bridge.
 - [x] Headless `MockEngine` tests, Windows release binary, tag-driven GitHub Release.
 
 ## Review
 
 Current product is Windows desktop only. `crates/desktop` is a thin binary. `crates/engine` exposes `BrowserEngine` with `MockEngine` (headless and non-Windows fallback) and Windows-only `WebView2Engine`. `platform_engine()` falls back to mock elsewhere. There is no Android crate and no macOS / Linux native engine.
 
-Shared UI is already inset-aware (`safe_area`, `keyboard_inset`) and hot-patchable. Settings persist as `StoredSettings { homepage, search_engine_url, adblock_enabled, paused_hosts, block_cosmetic, theme, startup_behavior, new_tab_behavior, search_preset }`. New fields need serde defaults. Ad-block already injects cosmetic JS via `AddScriptToExecuteOnDocumentCreated`; that is the content-script precedent. `EngineCommand` today is Navigate / Back / Forward / Reload / Stop / Close / Focus / SetVisible — no script execution and no page-to-host message channel. CI and release are Windows-only (`windows-latest`, `rune-browser-windows-x64.exe`).
+Shared UI is already inset-aware (`safe_area`, `keyboard_inset`) and hot-patchable. Settings persist as `StoredSettings { homepage, search_engine_url, adblock_enabled, paused_hosts, block_cosmetic, theme, startup_behavior, new_tab_behavior, search_preset }`. New fields need serde defaults. Ad-block already injects cosmetic JS via `AddScriptToExecuteOnDocumentCreated`; that is the content-script precedent. The engine now has `ExecuteScript` / `WebMessage` on MockEngine and WebView2. Android `NativeView` on the current pin is an unbacked stub, so there is still no Android crate or page engine. CI and release are Windows-only (`windows-latest`, `rune-browser-windows-x64.exe`).
 
 Sequencing:
 
 ```mermaid
 flowchart TD
     settings["Extended Settings"] --> extUi["Extensions toggles in Settings"]
-    spike["Android spike"] --> bridge["Shared JS bridge"]
-    bridge --> androidMvp["Android APK MVP"]
-    bridge --> extE1["Extensions E1"]
-    settings --> androidMvp
+    spike["Android spike no-go"] --> later["Android Later"]
+    bridge["WebView2 JS bridge"] --> extE1["Extensions E1"]
+    settings --> extE1
     extE1 --> extE2["Extensions E2 / E3"]
 ```
 
@@ -82,7 +61,8 @@ Engine-gated Settings and Extensions items stay disabled until the backend can e
 ## Risks
 
 - **Engine lock-in.** WebView2 is Windows-only. Android `WebView` lacks Chrome extension hosting and has weaker request interception than WebView2 (WebSocket and some subresource classes differ). Both cap what Settings toggles and extensions can honestly offer.
-- **Bridge before features.** `ExecuteScript` / `WebMessage` differ per backend (async callbacks, injection timing). The spike validates the design before E1 builds on it. If Android is no-go, still land a WebView2-only bridge before E1.
+- **Bridge before features.** `ExecuteScript` / `WebMessage` differ per backend (async callbacks, injection timing). Android was no-go on this pin; the WebView2-only bridge is in place for E1. Cosmetic scripts still use document-created injection, which runs before page scripts; `ExecuteScript` is a later evaluate.
+- **Android NativeView.** On Rune `668869001c7c`, Android `NativeView` cannot host a child `WebView`. GeckoView has the same parent-view requirement.
 - **Security.** Content scripts are arbitrary page-context code. Permission prompts, disabled-until-granted defaults for sensitive permissions, and no auto-update mitigate this. E1 needs a security review before it ships.
 - **Profile schema.** Every new persisted field ships with a serde default and a legacy-load test.
 - **Release / CI cost.** Android signing secrets and an NDK CI job are commitments to state before the APK MVP, not to add quietly.

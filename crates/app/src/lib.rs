@@ -139,6 +139,8 @@ pub struct State {
     filter_cache_dir: Option<PathBuf>,
     filter_refresh: Option<Receiver<RefreshReport>>,
     filter_errors: Vec<(String, String)>,
+    /// Page-to-host messages drained from the engine (`tab id`, JSON payload).
+    pub web_messages: Vec<(u64, String)>,
 }
 
 impl Default for State {
@@ -185,6 +187,7 @@ impl State {
             filter_cache_dir: None,
             filter_refresh: None,
             filter_errors: Vec::new(),
+            web_messages: Vec::new(),
         };
         state.settings.adblock_enabled = state.adblocker.enabled();
         state.settings.block_cosmetic = state.adblocker.cosmetic_enabled();
@@ -321,6 +324,17 @@ impl State {
             self.engine
                 .send(EngineCommand::Forward { tab: TabId(tab.id) });
         }
+    }
+
+    /// Evaluate `script` in the active tab's page context.
+    pub fn execute_script(&mut self, script: impl Into<String>) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        self.engine.send(EngineCommand::ExecuteScript {
+            tab: TabId(tab.id),
+            script: script.into(),
+        });
     }
 
     pub fn reload_or_stop(&mut self) {
@@ -1042,6 +1056,9 @@ impl State {
                 EngineEvent::Error { message, .. } => {
                     self.engine_error = Some(message);
                 }
+                EngineEvent::WebMessage { tab, json } => {
+                    self.web_messages.push((tab.0, json));
+                }
             }
         }
     }
@@ -1714,5 +1731,27 @@ mod tests {
             "https://search.brave.com/search?q={}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn execute_script_sends_to_active_tab() {
+        let mut state = State::default();
+        state.navigate_active("https://example.com".into());
+        drain(&mut state);
+        state.execute_script("document.title");
+        drain(&mut state);
+        assert!(state.engine_error.is_none());
+        assert!(state.active_tab().is_some());
+    }
+
+    #[test]
+    fn web_message_events_are_collected() {
+        let mut state = State::default();
+        let tab = TabId(state.active_tab().unwrap().id);
+        state.apply_events(vec![EngineEvent::WebMessage {
+            tab,
+            json: r#"{"ok":true}"#.into(),
+        }]);
+        assert_eq!(state.web_messages, vec![(tab.0, r#"{"ok":true}"#.into())]);
     }
 }

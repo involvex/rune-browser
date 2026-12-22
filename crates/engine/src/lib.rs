@@ -2,6 +2,10 @@
 //!
 //! UI code talks to [`BrowserEngine`]. Headless tests use [`MockEngine`].
 //! Windows uses the WebView2 backend in [`webview2`].
+//!
+//! Page script uses [`EngineCommand::ExecuteScript`]. Pages talk back with
+//! [`EngineEvent::WebMessage`]. Cosmetic filters still inject on document
+//! creation in the WebView2 backend; `ExecuteScript` is a later evaluate.
 
 mod mock;
 
@@ -56,14 +60,37 @@ impl ResourceKind {
 /// Commands the UI sends to a tab or the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineCommand {
-    Navigate { tab: TabId, url: String },
-    Back { tab: TabId },
-    Forward { tab: TabId },
-    Reload { tab: TabId },
-    Stop { tab: TabId },
-    CloseTab { tab: TabId },
-    FocusTab { tab: TabId },
-    SetVisible { tab: TabId, visible: bool },
+    Navigate {
+        tab: TabId,
+        url: String,
+    },
+    Back {
+        tab: TabId,
+    },
+    Forward {
+        tab: TabId,
+    },
+    Reload {
+        tab: TabId,
+    },
+    Stop {
+        tab: TabId,
+    },
+    CloseTab {
+        tab: TabId,
+    },
+    FocusTab {
+        tab: TabId,
+    },
+    SetVisible {
+        tab: TabId,
+        visible: bool,
+    },
+    /// Run `script` in the tab's page context. Result callbacks are not surfaced in v1.
+    ExecuteScript {
+        tab: TabId,
+        script: String,
+    },
 }
 
 /// Events the engine delivers back to the UI thread.
@@ -105,6 +132,12 @@ pub enum EngineEvent {
     Error {
         tab: Option<TabId>,
         message: String,
+    },
+    /// Page-to-host message. `json` is the WebView2 `WebMessageAsJson` payload
+    /// (a JSON value). Android would map `postMessage` the same way.
+    WebMessage {
+        tab: TabId,
+        json: String,
     },
 }
 

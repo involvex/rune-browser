@@ -13,7 +13,7 @@
 
 - `crates/app` — shared UI (`view.rs` and `src/ui/**/*.rs` are hot-patchable)
 - `crates/desktop` — thin native binary; injects WebView2 + ad blocker
-- `crates/engine` — `BrowserEngine` trait, `MockEngine`, Windows WebView2 backend
+- `crates/engine` — `BrowserEngine` trait, `MockEngine`, Windows WebView2 backend (`ExecuteScript` / `WebMessage`)
 - `crates/adblock` — package `rune-adblock`, lib name `adblock`; wraps `adblock-rust`
 - `.agents/skills` — project agent skills
 
@@ -37,7 +37,7 @@
 
 ## Current work
 
-- See `ROADMAP.md`. Next Now item: Android spike (go / no-go). Extensions are a first-party Rune API, not Chrome MV2/MV3.
+- See `ROADMAP.md`. Next Now item: Rune Extensions E1 (content scripts). Android spike was no-go on Rune `668869001c7c` because `NativeView` is an unbacked stub on Android. Extensions are a first-party Rune API, not Chrome MV2/MV3.
 
 ## Skills
 
@@ -54,3 +54,5 @@
 - Filter lists cache under `%LOCALAPPDATA%\rune-browser\adblock`. Desktop calls `enable_filter_lists`; headless tests do not download lists.
 - Theme is `system`, `light`, or `dark` on `settings.theme` in `profile.json`. `system` follows the OS; missing values stay `system`.
 - Startup is `restore_tabs` or `homepage`; new-tab is `new_tab_page` or `homepage`; `search_preset` is `duckduckgo`, `google`, `bing`, `brave`, or `custom`. Legacy profiles keep restore-tabs / new-tab-page / DuckDuckGo defaults.
+- On Rune `668869001c7c`, Android `NativeView` is an unbacked stub (`in_window` is false). Do not start an Android WebView backend until a pin hosts child Views. Packaging would be `rune android build --abi arm64-v8a`, not `cargo xtask android`.
+- Shared JS bridge: `EngineCommand::ExecuteScript` and `EngineEvent::WebMessage`. Cosmetic filters still inject with `AddScriptToExecuteOnDocumentCreated`.
