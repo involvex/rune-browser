@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 adblock = { package = "rune-adblock", path = "../adblock" }
 rune = { workspace = true }

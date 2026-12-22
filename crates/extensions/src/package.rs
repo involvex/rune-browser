@@ -75,7 +75,9 @@ pub fn import_extension_zip(
             continue;
         }
         if !is_safe_relative_path(name) {
-            let _ = fs::remove_dir_all(dest_dir);
+            if let Err(_err) = fs::remove_dir_all(dest_dir) {
+                // The unsafe path is still rejected even if cleanup fails.
+            }
             return Err(format!("Unsafe zip path: {raw_name}"));
         }
         let out = dest_dir.join(name);
@@ -90,7 +92,9 @@ pub fn import_extension_zip(
         io::copy(&mut entry, &mut dest).map_err(|err| err.to_string())?;
         dest.flush().map_err(|err| err.to_string())?;
         if !is_within_dir(dest_dir, &out) {
-            let _ = fs::remove_dir_all(dest_dir);
+            if let Err(_err) = fs::remove_dir_all(dest_dir) {
+                // The unsafe path is still rejected even if cleanup fails.
+            }
             return Err(format!("Unsafe zip path: {raw_name}"));
         }
     }
@@ -153,6 +157,11 @@ fn is_within_dir(root: &Path, path: &Path) -> bool {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::let_underscore_must_use
+)]
 mod tests {
     use super::*;
     use std::path::PathBuf;

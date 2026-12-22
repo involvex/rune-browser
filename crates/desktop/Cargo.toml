@@ -5,6 +5,9 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "rune-browser"
 path = "src/main.rs"

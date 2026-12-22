@@ -118,6 +118,11 @@ pub fn injectable_from_loaded(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::let_underscore_must_use
+)]
 mod tests {
     use super::*;
     use crate::manifest::load_from_dir;

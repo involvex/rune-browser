@@ -31,7 +31,7 @@ use webview2_com::{
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, RECT, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IStream};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR};
@@ -86,8 +86,14 @@ pub struct WebView2Engine {
 impl WebView2Engine {
     /// Create the shared WebView2 environment. Call on the UI thread before `rune::run`.
     pub fn try_new(adblocker: Arc<AdBlocker>) -> Result<Self, String> {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // SAFETY: COM initialization is required on this UI thread before WebView2.
+        // A null reserved pointer is the documented argument.
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // S_OK and S_FALSE mean this thread can use COM. RPC_E_CHANGED_MODE means
+        // COM is already initialized with a different apartment; environment
+        // creation reports that failure.
+        if com.is_err() && com != RPC_E_CHANGED_MODE {
+            return Err(format!("COM initialize: {com:?}"));
         }
         let env = create_environment().map_err(|e| format!("WebView2 environment: {e}"))?;
         Ok(Self {
@@ -130,11 +136,15 @@ impl WebView2Engine {
                     })
                 })()
                 .map_err(|e| e.to_string());
-                let _ = tx.send(result);
+                if tx.send(result).is_err() {
+                    // The engine dropped the receiver while this callback was in flight.
+                }
                 wake.wake();
                 Ok(())
             },
         ));
+        // SAFETY: `self.env` is the live environment created on this UI thread, and
+        // `hwnd` came from a tab `NativeView` that is currently in a window.
         let started = unsafe { self.env.CreateCoreWebView2Controller(hwnd, &handler) };
         if let Err(err) = started {
             if let Some(live) = self.tabs.get_mut(&tab) {
@@ -187,18 +197,32 @@ impl WebView2Engine {
         tab: TabId,
         controller: ICoreWebView2Controller,
     ) -> Result<(), String> {
+        // SAFETY: `controller` was just delivered by CreateCoreWebView2Controller
+        // on this UI thread and remains valid for the call.
         let webview = unsafe { controller.CoreWebView2() }.map_err(|e| e.to_string())?;
+        // SAFETY: `webview` was obtained from `controller` above and is used only
+        // on this UI thread for the rest of bind.
         unsafe {
             if let Ok(settings) = webview.Settings() {
-                let _ = settings.SetIsStatusBarEnabled(false);
-                let _ = settings.SetAreDefaultContextMenusEnabled(true);
-                let _ = settings.SetIsZoomControlEnabled(true);
-                let _ = settings.SetIsWebMessageEnabled(true);
+                if settings.SetIsStatusBarEnabled(false).is_err() {
+                    // Status bar visibility is cosmetic; the WebView2 default remains.
+                }
+                if settings.SetAreDefaultContextMenusEnabled(true).is_err() {
+                    // Default menus stay at the runtime default if this call fails.
+                }
+                if settings.SetIsZoomControlEnabled(true).is_err() {
+                    // Zoom control stays at the runtime default if this call fails.
+                }
+                settings
+                    .SetIsWebMessageEnabled(true)
+                    .map_err(|e| e.to_string())?;
             }
-            let _ = webview.AddWebResourceRequestedFilter(
-                &HSTRING::from("*"),
-                webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-            );
+            webview
+                .AddWebResourceRequestedFilter(
+                    &HSTRING::from("*"),
+                    webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                )
+                .map_err(|e| e.to_string())?;
         }
         self.wire_events(tab, &webview)?;
         if let Some(live) = self.tabs.get_mut(&tab) {
@@ -206,8 +230,11 @@ impl WebView2Engine {
             live.view.set_occupied(true);
             resize_controller(&controller, &live.view);
             let visible = live.visible && self.focused == Some(tab);
+            // SAFETY: `controller` is the live controller for this tab on the UI thread.
             unsafe {
-                let _ = controller.SetIsVisible(visible);
+                if controller.SetIsVisible(visible).is_err() {
+                    // Visibility is retried on the next layout pass.
+                }
             }
             live.controller = Some(controller);
             live.webview = Some(webview.clone());
@@ -226,6 +253,9 @@ impl WebView2Engine {
         let shared = Rc::clone(&self.shared);
         let env = self.env.clone();
 
+        // SAFETY: `webview` is the live ICoreWebView2 for this tab, owned by the
+        // engine on the UI thread. Event handlers run on that same thread and only
+        // touch COM interfaces passed into the callback.
         unsafe {
             let mut token = 0i64;
             let res_shared = Rc::clone(&shared);
@@ -291,13 +321,17 @@ impl WebView2Engine {
                                     url: url.clone(),
                                 });
                                 let script = done_shared.adblocker.borrow().cosmetic_script(&url);
-                                if !script.is_empty() {
-                                    let _ = webview.ExecuteScript(
-                                        &HSTRING::from(script),
-                                        &ExecuteScriptCompletedHandler::create(Box::new(|_, _| {
-                                            Ok(())
-                                        })),
-                                    );
+                                if !script.is_empty()
+                                    && webview
+                                        .ExecuteScript(
+                                            &HSTRING::from(script),
+                                            &ExecuteScriptCompletedHandler::create(Box::new(
+                                                |_, _| Ok(()),
+                                            )),
+                                        )
+                                        .is_err()
+                                {
+                                    // Cosmetic injection is best-effort after navigation.
                                 }
                             }
                             let title = title_of(&webview);
@@ -365,7 +399,9 @@ impl WebView2Engine {
                             args.Uri(&mut uri)?;
                             Ok(uri)
                         });
-                        let _ = args.SetHandled(true);
+                        if args.SetHandled(true).is_err() {
+                            // The host still opens the URL in a new tab below.
+                        }
                         if !url.is_empty() {
                             win_shared.push(EngineEvent::NewTabRequested { url });
                         }
@@ -400,8 +436,10 @@ impl WebView2Engine {
                     &ContainsFullScreenElementChangedEventHandler::create(Box::new(
                         move |sender, _| {
                             let mut active = BOOL(0);
-                            if let Some(webview) = sender {
-                                let _ = webview.ContainsFullScreenElement(&mut active);
+                            if let Some(webview) = sender
+                                && webview.ContainsFullScreenElement(&mut active).is_err()
+                            {
+                                // Leave `active` at the default (false) when the query fails.
                             }
                             fs_shared.push(EngineEvent::FullscreenChanged {
                                 tab,
@@ -441,8 +479,11 @@ impl WebView2Engine {
             };
             resize_controller(controller, &live.view);
             let visible = live.visible && self.focused == Some(*id) && live.view.in_window();
+            // SAFETY: `controller` is the live controller stored for this tab on the UI thread.
             unsafe {
-                let _ = controller.SetIsVisible(visible);
+                if controller.SetIsVisible(visible).is_err() {
+                    // Visibility is retried on the next layout pass.
+                }
             }
         }
     }
@@ -485,29 +526,41 @@ impl BrowserEngine for WebView2Engine {
             }
             EngineCommand::Back { tab } => {
                 if let Some(webview) = self.webview(tab) {
+                    // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
                     unsafe {
-                        let _ = webview.GoBack();
+                        if webview.GoBack().is_err() {
+                            // History navigation is best-effort; the current page stays put.
+                        }
                     }
                 }
             }
             EngineCommand::Forward { tab } => {
                 if let Some(webview) = self.webview(tab) {
+                    // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
                     unsafe {
-                        let _ = webview.GoForward();
+                        if webview.GoForward().is_err() {
+                            // History navigation is best-effort; the current page stays put.
+                        }
                     }
                 }
             }
             EngineCommand::Reload { tab } => {
                 if let Some(webview) = self.webview(tab) {
+                    // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
                     unsafe {
-                        let _ = webview.Reload();
+                        if webview.Reload().is_err() {
+                            // Reload is best-effort; the current document stays loaded.
+                        }
                     }
                 }
             }
             EngineCommand::Stop { tab } => {
                 if let Some(webview) = self.webview(tab) {
+                    // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
                     unsafe {
-                        let _ = webview.Stop();
+                        if webview.Stop().is_err() {
+                            // Stop is best-effort if no navigation is in flight.
+                        }
                     }
                 }
             }
@@ -515,8 +568,11 @@ impl BrowserEngine for WebView2Engine {
                 if let Some(live) = self.tabs.remove(&tab)
                     && let Some(controller) = live.controller
                 {
+                    // SAFETY: `controller` was owned by this tab and is closed on the UI thread.
                     unsafe {
-                        let _ = controller.Close();
+                        if controller.Close().is_err() {
+                            // The tab is already removed from the engine map.
+                        }
                     }
                 }
                 if self.focused == Some(tab) {
@@ -592,6 +648,8 @@ fn create_environment() -> Result<ICoreWebView2Environment, String> {
     let (tx, rx) = mpsc::channel();
     let data = user_data_dir();
     let folder = HSTRING::from(data.to_string_lossy().as_ref());
+    // SAFETY: called on the UI thread after COM init. `folder` is a live HSTRING
+    // for the duration of the call, and the completed handler owns `tx`.
     unsafe {
         CreateCoreWebView2EnvironmentWithOptions(
             PCWSTR::null(),
@@ -607,7 +665,9 @@ fn create_environment() -> Result<ICoreWebView2Environment, String> {
                             ))
                         })
                     })();
-                    let _ = tx.send(result);
+                    if tx.send(result).is_err() {
+                        // The waiter dropped the receiver after giving up on the environment.
+                    }
                     Ok(())
                 },
             )),
@@ -624,7 +684,9 @@ fn user_data_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let dir = root.join("rune-browser").join("webview2");
-    let _ = std::fs::create_dir_all(&dir);
+    if let Err(_err) = std::fs::create_dir_all(&dir) {
+        // Environment creation reports a missing or unwritable user-data folder.
+    }
     dir
 }
 
@@ -639,15 +701,24 @@ fn hwnd_of(view: &NativeView) -> Option<HWND> {
 fn resize_controller(controller: &ICoreWebView2Controller, view: &NativeView) {
     let Some(hwnd) = hwnd_of(view) else { return };
     let mut rect = RECT::default();
+    // SAFETY: `hwnd` is the live Win32 handle of the tab NativeView, and
+    // `controller` is the WebView2 controller hosted in that view.
     unsafe {
-        let _ = GetClientRect(hwnd, &mut rect);
-        let _ = controller.SetBounds(rect);
+        if GetClientRect(hwnd, &mut rect).is_err() {
+            // Keep the default rect; SetBounds still runs with those values.
+        }
+        if controller.SetBounds(rect).is_err() {
+            // Bounds are retried on the next layout pass.
+        }
     }
 }
 
 fn navigate(webview: &ICoreWebView2, url: &str) {
+    // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
     unsafe {
-        let _ = webview.Navigate(&HSTRING::from(url));
+        if webview.Navigate(&HSTRING::from(url)).is_err() {
+            // Navigation failure is reported later through NavigationCompleted.
+        }
     }
 }
 
@@ -667,6 +738,8 @@ fn add_context_menu_items(
     if entries.is_empty() {
         return;
     }
+    // SAFETY: `args` and `env` are the live COM objects delivered with this
+    // ContextMenuRequested event on the UI thread.
     unsafe {
         let Ok(menu_items) = args.MenuItems() else {
             return;
@@ -675,7 +748,9 @@ fn add_context_menu_items(
             return;
         };
         let mut count = 0u32;
-        let _ = menu_items.Count(&mut count);
+        if menu_items.Count(&mut count).is_err() {
+            // Insert at 0 when the current item count cannot be read.
+        }
         for entry in entries {
             let label = HSTRING::from(entry.label.as_str());
             let Ok(item) = env9.CreateContextMenuItem(
@@ -695,7 +770,9 @@ fn add_context_menu_items(
                 Ok(())
             }));
             let mut token = 0i64;
-            let _ = item.add_CustomItemSelected(&handler, &mut token);
+            if item.add_CustomItemSelected(&handler, &mut token).is_err() {
+                // The item can still appear; selection just will not reach the app.
+            }
             if menu_items.InsertValueAtIndex(count, &item).is_ok() {
                 count += 1;
             }
@@ -704,17 +781,24 @@ fn add_context_menu_items(
 }
 
 fn execute_script(webview: &ICoreWebView2, script: &str) {
+    // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
     unsafe {
-        let _ = webview.ExecuteScript(
-            &HSTRING::from(script),
-            &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
-        );
+        if webview
+            .ExecuteScript(
+                &HSTRING::from(script),
+                &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+            )
+            .is_err()
+        {
+            // Script injection is best-effort after the document is ready.
+        }
     }
 }
 
 fn source_of(webview: &ICoreWebView2) -> String {
     uri_of(|| {
         let mut uri = PWSTR::null();
+        // SAFETY: `webview` is a live ICoreWebView2; `uri` is a valid out-param.
         unsafe { webview.Source(&mut uri) }?;
         Ok(uri)
     })
@@ -723,6 +807,7 @@ fn source_of(webview: &ICoreWebView2) -> String {
 fn title_of(webview: &ICoreWebView2) -> String {
     uri_of(|| {
         let mut title = PWSTR::null();
+        // SAFETY: `webview` is a live ICoreWebView2; `title` is a valid out-param.
         unsafe { webview.DocumentTitle(&mut title) }?;
         Ok(title)
     })
@@ -738,9 +823,14 @@ fn uri_of(read: impl FnOnce() -> windows::core::Result<PWSTR>) -> String {
 fn emit_history(tab: TabId, webview: &ICoreWebView2, shared: &Shared) {
     let mut back = BOOL(0);
     let mut forward = BOOL(0);
+    // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
     unsafe {
-        let _ = webview.CanGoBack(&mut back);
-        let _ = webview.CanGoForward(&mut forward);
+        if webview.CanGoBack(&mut back).is_err() {
+            // Leave `back` at the default (false) when the query fails.
+        }
+        if webview.CanGoForward(&mut forward).is_err() {
+            // Leave `forward` at the default (false) when the query fails.
+        }
     }
     shared.push(EngineEvent::HistoryChanged {
         tab,
@@ -756,6 +846,8 @@ fn handle_resource(
     env: &ICoreWebView2Environment,
     shared: &Shared,
 ) -> windows::core::Result<()> {
+    // SAFETY: `args` and `env` are the live COM objects for this WebResourceRequested
+    // event on the UI thread. Request and response pointers stay valid for the call.
     unsafe {
         let request = args.Request()?;
         let url = uri_of(|| {
@@ -764,7 +856,9 @@ fn handle_resource(
             Ok(uri)
         });
         let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
-        let _ = args.ResourceContext(&mut context);
+        if args.ResourceContext(&mut context).is_err() {
+            // `context_kind` maps the default context to "other".
+        }
         let kind = context_kind(context);
         let source = shared
             .page_url
@@ -801,8 +895,14 @@ fn handle_resource(
 /// not replace that document-created path.
 fn inject_cosmetic_on_create(tab: TabId, webview: &ICoreWebView2, url: &str, shared: Rc<Shared>) {
     if let Some(prev) = shared.cosmetic_ids.borrow_mut().remove(&tab.0) {
+        // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
         unsafe {
-            let _ = webview.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(prev));
+            if webview
+                .RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(prev))
+                .is_err()
+            {
+                // A stale document-created script is replaced on the next successful add.
+            }
         }
     }
     let script = shared.adblocker.borrow().cosmetic_script(url);
@@ -817,8 +917,14 @@ fn inject_cosmetic_on_create(tab: TabId, webview: &ICoreWebView2, url: &str, sha
             }
             Ok(())
         }));
+    // SAFETY: `webview` is the live ICoreWebView2 for this tab on the UI thread.
     unsafe {
-        let _ = webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &handler);
+        if webview
+            .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(script), &handler)
+            .is_err()
+        {
+            // Cosmetic filters still inject after navigation via ExecuteScript.
+        }
     }
 }
 

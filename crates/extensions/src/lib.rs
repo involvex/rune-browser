@@ -125,6 +125,11 @@ pub fn parse_bridge_message(json: &str) -> Option<BridgeCall> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::let_underscore_must_use
+)]
 mod tests {
     use super::*;
 

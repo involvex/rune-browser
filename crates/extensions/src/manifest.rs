@@ -294,6 +294,11 @@ pub fn extension_id(name: &str, install_path: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::let_underscore_must_use
+)]
 mod tests {
     use super::*;
 

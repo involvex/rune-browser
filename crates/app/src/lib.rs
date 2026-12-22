@@ -875,12 +875,21 @@ impl State {
         self.filter_refreshing = true;
         self.filter_status = "Refreshing filter lists…".into();
         self.filter_refresh = Some(rx);
-        let _ = thread::Builder::new()
+        match thread::Builder::new()
             .name("adblock-refresh".into())
             .spawn(move || {
                 let report = adblock::download_subscriptions(&dir, &subscriptions);
-                let _ = tx.send(report);
-            });
+                if tx.send(report).is_err() {
+                    // The UI dropped the receiver because the browser state was torn down.
+                }
+            }) {
+            Ok(_handle) => {}
+            Err(err) => {
+                self.filter_refresh = None;
+                self.filter_refreshing = false;
+                self.filter_status = format!("Could not refresh filter lists: {err}");
+            }
+        }
     }
 
     fn subscriptions(&self) -> Vec<FilterSubscription> {
@@ -1372,8 +1381,10 @@ impl State {
         let install_src = staging.clone().unwrap_or_else(|| src.clone());
         let id = extensions::extension_id(&loaded.manifest.name, path);
         if self.extensions.iter().any(|item| item.id == id) {
-            if let Some(dir) = staging {
-                let _ = std::fs::remove_dir_all(dir);
+            if let Some(dir) = staging
+                && let Err(_err) = std::fs::remove_dir_all(dir)
+            {
+                // Staging leftover does not change the already-installed rejection.
             }
             self.extension_error = Some("That extension is already installed.".into());
             return false;
@@ -1382,14 +1393,18 @@ impl State {
             let dest = extensions::profile_extension_dir(&profile_dir, &id);
             match extensions::copy_extension_dir(&install_src, &dest) {
                 Ok(_) => {
-                    if let Some(dir) = staging {
-                        let _ = std::fs::remove_dir_all(dir);
+                    if let Some(dir) = staging
+                        && let Err(_err) = std::fs::remove_dir_all(dir)
+                    {
+                        // The copied profile dir is the install source of truth.
                     }
                     dest.to_string_lossy().into_owned()
                 }
                 Err(err) => {
-                    if let Some(dir) = staging {
-                        let _ = std::fs::remove_dir_all(dir);
+                    if let Some(dir) = staging
+                        && let Err(_err) = std::fs::remove_dir_all(dir)
+                    {
+                        // Copy already failed; leftover staging is cleaned on the next import.
                     }
                     self.extension_error = Some(err);
                     return false;
@@ -1436,8 +1451,10 @@ impl State {
         if self.extensions.len() == before {
             return;
         }
-        if let Some(dir) = self.profile_dir.clone() {
-            let _ = std::fs::remove_dir_all(extensions::profile_extension_dir(&dir, id));
+        if let Some(dir) = self.profile_dir.clone()
+            && let Err(err) = std::fs::remove_dir_all(extensions::profile_extension_dir(&dir, id))
+        {
+            self.extension_error = Some(err.to_string());
         }
         self.rebuild_blocker();
         self.persist_if_changed();
@@ -1592,7 +1609,9 @@ impl State {
         let Some(dir) = self.profile_dir.clone() else {
             return;
         };
-        let _ = extensions::save_storage(&dir, &id, &data.to_string());
+        if let Err(err) = extensions::save_storage(&dir, &id, &data.to_string()) {
+            self.extension_error = Some(format!("Could not save storage for {id}: {err}"));
+        }
     }
 }
 
@@ -1784,6 +1803,11 @@ fn sanitize_export_token(value: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::let_underscore_must_use
+)]
 mod tests {
     use super::*;
     use rune::{Env, Runtime};

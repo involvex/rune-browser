@@ -357,6 +357,11 @@ fn push_warning(warnings: &mut Vec<String>, warning: String) {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::let_underscore_must_use
+)]
 mod tests {
     use super::*;
     use std::path::PathBuf;

@@ -347,8 +347,10 @@ pub fn load_cached_lists(dir: &Path) -> Vec<FilterSource> {
 
 /// Download enabled subscriptions into `dir`. Failures keep any existing cache.
 pub fn download_subscriptions(dir: &Path, subscriptions: &[FilterSubscription]) -> RefreshReport {
-    let _ = fs::create_dir_all(dir);
     let mut errors = Vec::new();
+    if let Err(err) = fs::create_dir_all(dir) {
+        errors.push(("cache".into(), err.to_string()));
+    }
     for sub in subscriptions.iter().filter(|s| s.enabled) {
         if !is_http_list_url(&sub.url) {
             errors.push((sub.id.clone(), "list URL must be http or https".into()));
@@ -496,6 +498,11 @@ fn json_string(value: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::let_underscore_must_use
+)]
 mod tests {
     use super::*;
 
