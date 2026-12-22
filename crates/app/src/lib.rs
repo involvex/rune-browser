@@ -4,13 +4,14 @@ mod profile;
 mod ui;
 mod view;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use adblock::{AdBlocker, FilterSubscription, RefreshReport, host_of};
-use engine::{BrowserEngine, EngineCommand, EngineEvent, MockEngine, TabId};
+use engine::{BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, MockEngine, TabId};
 use rune::{AppSpec, Key, KeyEvent, NativeView, TextEdit, Tx, Waker};
 
 pub use profile::{
@@ -150,6 +151,8 @@ pub struct State {
     pub extension_export_message: Option<String>,
     injected_urls: Vec<(u64, String)>,
     pending_inject: Vec<(u64, String)>,
+    /// Native context-menu entry id -> (extension id, action title) for the active tab.
+    context_menu_actions: HashMap<String, (String, String)>,
 }
 
 impl Default for State {
@@ -205,6 +208,7 @@ impl State {
             extension_export_message: None,
             injected_urls: Vec::new(),
             pending_inject: Vec::new(),
+            context_menu_actions: HashMap::new(),
         };
         state.settings.adblock_enabled = state.adblocker.enabled();
         state.settings.block_cosmetic = state.adblocker.cosmetic_enabled();
@@ -439,37 +443,75 @@ impl State {
 
     /// Run a toolbar action on the active tab. No-op unless the extension is enabled and the tab still matches.
     pub fn run_extension_action(&mut self, id: &str, title: &str) {
-        let Some(item) = self.extensions.iter().find(|item| item.id == id).cloned() else {
+        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
             return;
         };
-        if !item.enabled {
-            return;
+        if self.run_extension_action_on_tab(id, title, tab_id) {
+            self.extensions_open = false;
         }
-        let Some(url) = self.active_tab().map(|tab| tab.url.clone()) else {
-            return;
+    }
+
+    /// Run an action on `tab_id`. Returns false (no scripts sent) unless the
+    /// extension is enabled and that tab still matches.
+    pub fn run_extension_action_on_tab(&mut self, id: &str, title: &str, tab_id: u64) -> bool {
+        let Some(item) = self.extensions.iter().find(|item| item.id == id).cloned() else {
+            return false;
+        };
+        if !item.enabled {
+            return false;
+        }
+        let Some(url) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| tab.url.clone())
+        else {
+            return false;
         };
         let Some(action) = self
             .extension_actions(&item, &url)
             .into_iter()
             .find(|action| action.title == title)
         else {
-            return;
+            return false;
         };
         let Some(ready) = self.injectable_for(&item) else {
-            return;
+            return false;
         };
         let scripts = extensions::action_scripts_for(&ready, &action);
-        let Some(tab) = self.active_tab() else {
-            return;
-        };
-        let tab_id = TabId(tab.id);
         for script in scripts {
             self.engine.send(EngineCommand::ExecuteScript {
-                tab: tab_id,
+                tab: TabId(tab_id),
                 script,
             });
         }
-        self.extensions_open = false;
+        true
+    }
+
+    /// Refresh the engine's native context-menu entries for the active tab
+    /// from enabled extension actions matching its URL.
+    fn sync_context_menu_items(&mut self) {
+        self.context_menu_actions.clear();
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let (tab_id, url) = (tab.id, tab.url.clone());
+        let mut items = Vec::new();
+        for item in self.extensions.iter().filter(|item| item.enabled) {
+            for action in self.extension_actions(item, &url) {
+                let entry_id = format!("{}\u{1f}{}", item.id, action.title);
+                self.context_menu_actions
+                    .insert(entry_id.clone(), (item.id.clone(), action.title.clone()));
+                items.push(ContextMenuEntry {
+                    id: entry_id,
+                    label: action.title,
+                });
+            }
+        }
+        self.engine.send(EngineCommand::SetContextMenuItems {
+            tab: TabId(tab_id),
+            items,
+        });
     }
 
     pub fn set_adblock_enabled(&mut self, enabled: bool) {
@@ -1125,6 +1167,7 @@ impl State {
                 });
             }
         }
+        self.sync_context_menu_items();
     }
 
     fn sync_engine(&mut self) {
@@ -1153,6 +1196,9 @@ impl State {
                         self.record_visit(&url, &title);
                     }
                     self.queue_extension_inject(tab, &url);
+                    if self.active_tab().map(|item| item.id) == Some(tab.0) {
+                        self.sync_context_menu_items();
+                    }
                 }
                 EngineEvent::TitleChanged { tab, title } => {
                     let url = self
@@ -1210,6 +1256,11 @@ impl State {
                 EngineEvent::WebMessage { tab, json } => {
                     self.handle_extension_message(&json);
                     self.web_messages.push((tab.0, json));
+                }
+                EngineEvent::ContextMenuItemSelected { tab, id } => {
+                    if let Some((ext_id, title)) = self.context_menu_actions.get(&id).cloned() {
+                        self.run_extension_action_on_tab(&ext_id, &title, tab.0);
+                    }
                 }
             }
         }
@@ -1327,6 +1378,7 @@ impl State {
         });
         self.rebuild_blocker();
         self.persist_if_changed();
+        self.sync_context_menu_items();
         true
     }
 
@@ -1337,6 +1389,7 @@ impl State {
         item.enabled = !item.enabled;
         self.rebuild_blocker();
         self.persist_if_changed();
+        self.sync_context_menu_items();
     }
 
     pub fn remove_extension(&mut self, id: &str) {
@@ -1350,6 +1403,7 @@ impl State {
         }
         self.rebuild_blocker();
         self.persist_if_changed();
+        self.sync_context_menu_items();
     }
 
     pub fn export_extension(&mut self, id: &str) -> bool {
@@ -2516,6 +2570,76 @@ mod tests {
         drain(&mut state);
         let before = state.engine.executed_scripts().len();
         state.run_extension_action(&id, "Mark page");
+        assert_eq!(state.engine.executed_scripts().len(), before);
+        assert!(state.engine_error.is_none());
+    }
+
+    #[test]
+    fn context_menu_items_sync_with_tab_url_and_enabled_state() {
+        let mut state = State::default();
+        let path = context_actions_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        let id = state.extensions[0].id.clone();
+        state.navigate_active("https://example.com/docs".into());
+        drain(&mut state);
+        let tab = TabId(state.active_tab().unwrap().id);
+        // Installed disabled: no native entries.
+        assert!(state.engine.context_menu_items(tab).is_empty());
+
+        state.toggle_extension(&id);
+        let items = state.engine.context_menu_items(tab);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "Mark page");
+
+        state.navigate_active("https://other.test/".into());
+        drain(&mut state);
+        assert!(state.engine.context_menu_items(tab).is_empty());
+
+        state.navigate_active("https://example.com/again".into());
+        drain(&mut state);
+        assert_eq!(state.engine.context_menu_items(tab).len(), 1);
+
+        state.remove_extension(&id);
+        assert!(state.engine.context_menu_items(tab).is_empty());
+    }
+
+    #[test]
+    fn context_menu_selection_runs_action_and_noops_when_stale() {
+        let mut state = State::default();
+        let path = context_actions_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        let id = state.extensions[0].id.clone();
+        state.toggle_extension(&id);
+        state.navigate_active("https://example.com/docs".into());
+        drain(&mut state);
+        let tab = TabId(state.active_tab().unwrap().id);
+        let entry_id = state.engine.context_menu_items(tab)[0].id.clone();
+
+        let before = state.engine.executed_scripts().len();
+        state.apply_events(vec![EngineEvent::ContextMenuItemSelected {
+            tab,
+            id: "unknown".into(),
+        }]);
+        assert_eq!(state.engine.executed_scripts().len(), before);
+
+        state.apply_events(vec![EngineEvent::ContextMenuItemSelected {
+            tab,
+            id: entry_id.clone(),
+        }]);
+        assert!(
+            state
+                .engine
+                .executed_scripts()
+                .iter()
+                .any(|(_, script)| script.contains("data-rune-action"))
+        );
+
+        state.toggle_extension(&id);
+        let before = state.engine.executed_scripts().len();
+        state.apply_events(vec![EngineEvent::ContextMenuItemSelected {
+            tab,
+            id: entry_id,
+        }]);
         assert_eq!(state.engine.executed_scripts().len(), before);
         assert!(state.engine_error.is_none());
     }

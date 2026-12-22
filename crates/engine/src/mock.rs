@@ -6,7 +6,7 @@ use std::sync::Arc;
 use adblock::AdBlocker;
 use rune::{NativeView, Waker};
 
-use crate::{BrowserEngine, EngineCommand, EngineEvent, TabId};
+use crate::{BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, TabId};
 
 #[derive(Default)]
 struct MockTab {
@@ -30,6 +30,8 @@ pub struct MockEngine {
     pub commands: Vec<EngineCommand>,
     /// Scripts received through [`EngineCommand::ExecuteScript`], in order.
     pub executed_scripts: Vec<(TabId, String)>,
+    /// Context-menu entries received through [`EngineCommand::SetContextMenuItems`].
+    pub context_menus: HashMap<TabId, Vec<ContextMenuEntry>>,
 }
 
 impl Default for MockEngine {
@@ -48,7 +50,13 @@ impl MockEngine {
             adblocker: None,
             commands: Vec::new(),
             executed_scripts: Vec::new(),
+            context_menus: HashMap::new(),
         }
+    }
+
+    /// Push a fake context-menu selection for headless tests.
+    pub fn inject_context_menu_selection(&mut self, tab: TabId, id: impl Into<String>) {
+        self.push(EngineEvent::ContextMenuItemSelected { tab, id: id.into() });
     }
 
     /// Push a fake page-to-host message for headless tests.
@@ -201,6 +209,9 @@ impl BrowserEngine for MockEngine {
             EngineCommand::ExecuteScript { tab, script } => {
                 self.executed_scripts.push((tab, script));
             }
+            EngineCommand::SetContextMenuItems { tab, items } => {
+                self.context_menus.insert(tab, items);
+            }
         }
     }
 
@@ -212,6 +223,13 @@ impl BrowserEngine for MockEngine {
 
     fn executed_scripts(&self) -> &[(TabId, String)] {
         &self.executed_scripts
+    }
+
+    fn context_menu_items(&self, tab: TabId) -> &[ContextMenuEntry] {
+        self.context_menus
+            .get(&tab)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 }
 
@@ -261,5 +279,35 @@ mod tests {
             e,
             EngineEvent::WebMessage { tab: id, json } if *id == tab && json == r#"{"ok":true}"#
         )));
+    }
+
+    #[test]
+    fn context_menu_items_record_and_selection_roundtrips() {
+        let mut engine = MockEngine::new();
+        let tab = TabId(1);
+        let entry = ContextMenuEntry {
+            id: "ext-1\x1fMark page".into(),
+            label: "Mark page".into(),
+        };
+        engine.send(EngineCommand::SetContextMenuItems {
+            tab,
+            items: vec![entry.clone()],
+        });
+        assert_eq!(engine.context_menu_items(tab), [entry]);
+        assert!(engine.context_menu_items(TabId(2)).is_empty());
+
+        engine.inject_context_menu_selection(tab, "ext-1\x1fMark page");
+        let events = engine.drain_events();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EngineEvent::ContextMenuItemSelected { tab: id, id: selected }
+                if *id == tab && selected == "ext-1\u{1f}Mark page"
+        )));
+
+        engine.send(EngineCommand::SetContextMenuItems {
+            tab,
+            items: Vec::new(),
+        });
+        assert!(engine.context_menu_items(tab).is_empty());
     }
 }
