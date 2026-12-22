@@ -27,7 +27,7 @@ use webview2_com::{
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
     ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
-    WebResourceRequestedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IStream};
@@ -63,6 +63,7 @@ struct LiveTab {
     controller: Option<ICoreWebView2Controller>,
     webview: Option<ICoreWebView2>,
     pending_url: Option<String>,
+    pending_scripts: Vec<String>,
     creating: bool,
     visible: bool,
 }
@@ -188,6 +189,7 @@ impl WebView2Engine {
                 let _ = settings.SetIsStatusBarEnabled(false);
                 let _ = settings.SetAreDefaultContextMenusEnabled(true);
                 let _ = settings.SetIsZoomControlEnabled(true);
+                let _ = settings.SetIsWebMessageEnabled(true);
             }
             let _ = webview.AddWebResourceRequestedFilter(
                 &HSTRING::from("*"),
@@ -207,6 +209,10 @@ impl WebView2Engine {
             live.webview = Some(webview.clone());
             if let Some(url) = live.pending_url.take() {
                 navigate(&webview, &url);
+            }
+            let scripts = std::mem::take(&mut live.pending_scripts);
+            for script in scripts {
+                execute_script(&webview, &script);
             }
         }
         Ok(())
@@ -365,6 +371,25 @@ impl WebView2Engine {
                 )
                 .map_err(|e| e.to_string())?;
 
+            let msg_shared = Rc::clone(&shared);
+            webview
+                .add_WebMessageReceived(
+                    &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let json = uri_of(|| {
+                            let mut message = PWSTR::null();
+                            args.WebMessageAsJson(&mut message)?;
+                            Ok(message)
+                        });
+                        if !json.is_empty() {
+                            msg_shared.push(EngineEvent::WebMessage { tab, json });
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                )
+                .map_err(|e| e.to_string())?;
+
             let fs_shared = Rc::clone(&shared);
             webview
                 .add_ContainsFullScreenElementChanged(
@@ -417,6 +442,7 @@ impl BrowserEngine for WebView2Engine {
             controller: None,
             webview: None,
             pending_url: None,
+            pending_scripts: Vec::new(),
             creating: false,
             visible: false,
         });
@@ -488,6 +514,15 @@ impl BrowserEngine for WebView2Engine {
             EngineCommand::SetVisible { tab, visible } => {
                 if let Some(live) = self.tabs.get_mut(&tab) {
                     live.visible = visible;
+                }
+            }
+            EngineCommand::ExecuteScript { tab, script } => {
+                if let Some(live) = self.tabs.get_mut(&tab) {
+                    if let Some(webview) = live.webview.clone() {
+                        execute_script(&webview, &script);
+                    } else {
+                        live.pending_scripts.push(script);
+                    }
                 }
             }
         }
@@ -591,6 +626,15 @@ fn navigate(webview: &ICoreWebView2, url: &str) {
     }
 }
 
+fn execute_script(webview: &ICoreWebView2, script: &str) {
+    unsafe {
+        let _ = webview.ExecuteScript(
+            &HSTRING::from(script),
+            &ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        );
+    }
+}
+
 fn source_of(webview: &ICoreWebView2) -> String {
     uri_of(|| {
         let mut uri = PWSTR::null();
@@ -675,6 +719,9 @@ fn handle_resource(
     Ok(())
 }
 
+/// Cosmetic filters use `AddScriptToExecuteOnDocumentCreated` so they run before page
+/// scripts. `EngineCommand::ExecuteScript` is a later, post-commit evaluate and must
+/// not replace that document-created path.
 fn inject_cosmetic_on_create(tab: TabId, webview: &ICoreWebView2, url: &str, shared: Rc<Shared>) {
     if let Some(prev) = shared.cosmetic_ids.borrow_mut().remove(&tab.0) {
         unsafe {
