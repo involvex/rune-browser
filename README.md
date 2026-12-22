@@ -18,6 +18,21 @@ cargo test -p rune-adblock
 cargo test -p app
 ```
 
+## Release
+
+From a clean `main` that is not behind `origin/main`:
+
+```powershell
+.\scripts\release.ps1                  # patch: 0.1.1 -> 0.1.2
+.\scripts\release.ps1 -Bump minor
+.\scripts\release.ps1 -Bump major
+.\scripts\release.ps1 -Version 0.1.5
+.\scripts\release.ps1 -DryRun
+.\scripts\release.ps1 -Yes
+```
+
+The script bumps the workspace version, writes `CHANGELOG.md` from commits since the last `v*` tag, commits, creates an annotated tag, and pushes. Pushing the tag starts the GitHub Release workflow.
+
 ## Rune pin
 
 Pinned to Rune `dev` revision `668869001c7c`. Update `rune`, `rune-kit`, `rune-theme-opencode` together, then run `rune check --pins-only`.

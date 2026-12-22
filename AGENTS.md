@@ -7,6 +7,7 @@
 - `cargo test -p rune-adblock` — ad-block unit tests (`-p adblock` is ambiguous with the crates.io engine)
 - `cargo test -p engine` — mock engine tests
 - `cargo test -p app` — headless shell tests
+- `.\scripts\release.ps1` — patch bump, changelog, commit, annotated `v*` tag, and push (`-Bump minor|major`, `-Version`, `-DryRun`, `-Yes`)
 
 ## Layout
 
