@@ -1,0 +1,12 @@
+{
+  "name": "Request Rules",
+  "version": "1.0.0",
+  "permissions": [],
+  "request_rules": [
+    {
+      "matches": ["<all_urls>"],
+      "block": ["ads.rules.test", "*.track.rules.test"],
+      "allow": ["cdn.rules.test"]
+    }
+  ]
+}

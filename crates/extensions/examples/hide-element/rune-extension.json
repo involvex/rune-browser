@@ -9,5 +9,12 @@
       "js": ["content.js"],
       "run_at": "document_start"
     }
+  ],
+  "request_rules": [
+    {
+      "matches": ["https://example.com/*", "https://*.example.com/*"],
+      "block": ["ads.hide.test"],
+      "allow": ["cdn.example.com"]
+    }
   ]
 }

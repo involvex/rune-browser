@@ -44,6 +44,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(shield)
             .child(ui::chrome::progress_hairline(s, k));
         ui::shield::overlay(s, k, &mut layer);
+        ui::extensions_popup::overlay(s, k, &mut layer);
         if let Some(err) = &s.engine_error {
             body = body.child(ui::chrome::error_banner(err, k));
         }

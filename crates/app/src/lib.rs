@@ -118,6 +118,7 @@ pub struct State {
     pub next_id: u64,
     pub fullscreen: bool,
     pub shield_open: bool,
+    pub extensions_open: bool,
     pub pane: SidebarPane,
     pub settings: BrowserSettings,
     pub settings_section: SettingsSection,
@@ -172,6 +173,7 @@ impl State {
             next_id: 1,
             fullscreen: false,
             shield_open: false,
+            extensions_open: false,
             pane: SidebarPane::None,
             settings: BrowserSettings::new(),
             settings_section: SettingsSection::General,
@@ -364,6 +366,33 @@ impl State {
 
     pub fn toggle_shield(&mut self) {
         self.shield_open = !self.shield_open;
+        if self.shield_open {
+            self.extensions_open = false;
+        }
+    }
+
+    pub fn toggle_extensions_popup(&mut self) {
+        self.extensions_open = !self.extensions_open;
+        if self.extensions_open {
+            self.shield_open = false;
+        }
+    }
+
+    pub fn enabled_extension_count(&self) -> usize {
+        self.extensions.iter().filter(|item| item.enabled).count()
+    }
+
+    pub fn extension_rule_summary(&self, item: &StoredExtension) -> String {
+        match extensions::load_from_dir(PathBuf::from(&item.install_path).as_path()) {
+            Ok(loaded) => extensions::rules_summary(&loaded.manifest.request_rules),
+            Err(_) => "Rules unavailable".into(),
+        }
+    }
+
+    pub fn extension_rule_count(&self, item: &StoredExtension) -> usize {
+        extensions::load_from_dir(PathBuf::from(&item.install_path).as_path())
+            .map(|loaded| extensions::rule_count(&loaded.manifest.request_rules))
+            .unwrap_or(0)
     }
 
     pub fn set_adblock_enabled(&mut self, enabled: bool) {
@@ -479,6 +508,7 @@ impl State {
             self.settings_confirm = None;
         }
         self.shield_open = false;
+        self.extensions_open = false;
     }
 
     pub fn open_library_url(&mut self, url: String) {
@@ -616,7 +646,7 @@ impl State {
             return;
         };
         list.enabled = !list.enabled;
-        self.apply_cached_filter_lists();
+        self.rebuild_blocker();
         self.persist_if_changed();
         if self
             .filter_lists
@@ -671,7 +701,7 @@ impl State {
             enabled: true,
             builtin: false,
         });
-        self.apply_cached_filter_lists();
+        self.rebuild_blocker();
         self.persist_if_changed();
         self.refresh_filter_lists();
         true
@@ -685,7 +715,7 @@ impl State {
             return;
         }
         self.filter_errors.retain(|(list_id, _)| list_id != id);
-        self.apply_cached_filter_lists();
+        self.rebuild_blocker();
         self.persist_if_changed();
     }
 
@@ -699,7 +729,7 @@ impl State {
         let subscriptions = self.subscriptions();
         if !subscriptions.iter().any(|item| item.enabled) {
             self.filter_status = "All filter lists are off. Starter rules still apply.".into();
-            self.apply_cached_filter_lists();
+            self.rebuild_blocker();
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -728,11 +758,34 @@ impl State {
     }
 
     fn apply_cached_filter_lists(&mut self) {
-        let Some(dir) = self.filter_cache_dir.clone() else {
-            return;
-        };
-        let lists = adblock::load_cached_subscriptions(&dir, &self.subscriptions());
+        self.rebuild_blocker();
+    }
+
+    fn rebuild_blocker(&mut self) {
+        let mut lists = Vec::new();
+        if let Some(dir) = self.filter_cache_dir.clone() {
+            lists.extend(adblock::load_cached_subscriptions(
+                &dir,
+                &self.subscriptions(),
+            ));
+        }
+        lists.extend(self.extension_filter_sources());
         self.adblocker.replace_lists(lists);
+    }
+
+    fn extension_filter_sources(&self) -> Vec<adblock::FilterSource> {
+        let mut sources = Vec::new();
+        for item in self.extensions.iter().filter(|item| item.enabled) {
+            let Ok(loaded) = extensions::load_from_dir(PathBuf::from(&item.install_path).as_path())
+            else {
+                continue;
+            };
+            if let Some(source) = extensions::filter_source_for_manifest(&item.id, &loaded.manifest)
+            {
+                sources.push(source);
+            }
+        }
+        sources
     }
 
     fn poll_filter_refresh(&mut self) -> bool {
@@ -744,7 +797,7 @@ impl State {
                 self.filter_refresh = None;
                 self.filter_refreshing = false;
                 self.filter_errors = report.errors;
-                self.adblocker.replace_lists(report.lists);
+                self.rebuild_blocker();
                 let failed = self.filter_errors.len();
                 self.filter_status = if failed == 0 {
                     "Filter lists updated.".into()
@@ -1156,6 +1209,7 @@ impl State {
             install_path,
             permissions: loaded.manifest.permissions,
         });
+        self.rebuild_blocker();
         self.persist_if_changed();
         true
     }
@@ -1165,6 +1219,7 @@ impl State {
             return;
         };
         item.enabled = !item.enabled;
+        self.rebuild_blocker();
         self.persist_if_changed();
     }
 
@@ -1177,6 +1232,7 @@ impl State {
         if let Some(dir) = self.profile_dir.clone() {
             let _ = std::fs::remove_dir_all(extensions::profile_extension_dir(&dir, id));
         }
+        self.rebuild_blocker();
         self.persist_if_changed();
     }
 
@@ -1385,6 +1441,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.shield_open = false;
             return true;
         }
+        if s.extensions_open {
+            s.extensions_open = false;
+            return true;
+        }
         if s.pane != SidebarPane::None {
             s.pane = SidebarPane::None;
             return true;
@@ -1466,6 +1526,7 @@ mod tests {
         assert!(rt.find("toolbar").is_some());
         assert!(rt.find("address-bar").is_some());
         assert!(rt.find("shield-button").is_some());
+        assert!(rt.find("extensions-button").is_some());
         assert!(rt.find("bookmark-button").is_some());
         assert!(rt.find("history-button").is_some());
         assert!(rt.find("bookmarks-button").is_some());
@@ -2065,5 +2126,107 @@ mod tests {
         assert!(rt.find("settings-ext-0").is_some());
         assert!(rt.find("settings-ext-toggle-0").is_some());
         assert!(rt.find("settings-ext-error").is_some());
+        assert!(rt.find("settings-ext-0").is_some());
+    }
+
+    fn request_rules_dir() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("extensions")
+            .join("examples")
+            .join("request-rules")
+    }
+
+    #[test]
+    fn extension_rules_block_until_disabled() {
+        let mut state = State::default();
+        let path = request_rules_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        let id = state.extensions[0].id.clone();
+        assert!(
+            !state
+                .adblocker
+                .check_request(
+                    "https://ads.rules.test/pixel",
+                    "https://news.example/",
+                    "image",
+                    "news.example",
+                )
+                .is_block()
+        );
+        state.toggle_extension(&id);
+        assert!(
+            state
+                .adblocker
+                .check_request(
+                    "https://ads.rules.test/pixel",
+                    "https://news.example/",
+                    "image",
+                    "news.example",
+                )
+                .is_block()
+        );
+        assert_eq!(
+            state.adblocker.check_request(
+                "https://cdn.rules.test/app.js",
+                "https://news.example/",
+                "script",
+                "news.example",
+            ),
+            adblock::BlockDecision::Allow
+        );
+        state.toggle_extension(&id);
+        assert!(
+            !state
+                .adblocker
+                .check_request(
+                    "https://ads.rules.test/pixel",
+                    "https://news.example/",
+                    "image",
+                    "news.example",
+                )
+                .is_block()
+        );
+    }
+
+    #[test]
+    fn extensions_popup_lists_toggle_and_rules() {
+        let mut state = State::default();
+        let path = request_rules_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        let id = state.extensions[0].id.clone();
+        state.toggle_extension(&id);
+        state.extensions_open = true;
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("extensions-button").is_some());
+        assert!(rt.find("extensions-count").is_some());
+        assert!(rt.find("extensions-popup-status").is_some());
+        assert!(rt.find("extensions-popup-toggle-0").is_some());
+        assert!(rt.find("extensions-popup-rules-0").is_some());
+        assert!(rt.find("extensions-popup-settings").is_some());
+
+        let (x, y) = rt.find("extensions-button").expect("extensions-button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.extensions_open);
+    }
+
+    #[test]
+    fn settings_extensions_show_rule_summary() {
+        let mut state = State::default();
+        let path = request_rules_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        state.pane = SidebarPane::Settings;
+        state.set_settings_section(SettingsSection::Extensions);
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-ext-0").is_some());
+        assert!(
+            rt.state
+                .extension_rule_summary(&rt.state.extensions[0])
+                .contains("ads.rules.test")
+        );
     }
 }
