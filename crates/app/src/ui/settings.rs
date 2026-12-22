@@ -433,7 +433,7 @@ fn extensions_section(s: &State, k: &Kit) -> El {
     let mut body = section_col("settings-section-extensions")
         .child(text("Extensions").font(FONT_TITLE).color(k.c.text_base))
         .child(
-            text("Content scripts run in the page. Only install folders you trust. Scripts can read and change matching pages. There is no remote auto-update.")
+            text("Content scripts and toolbar actions run in the page. Only install folders you trust. Scripts can read and change matching pages. There is no remote auto-update.")
                 .font(FONT_UI)
                 .color(k.c.text_muted)
                 .key("settings-ext-warning"),
@@ -459,11 +459,12 @@ fn extensions_section(s: &State, k: &Kit) -> El {
             };
             let state = if item.enabled { "enabled" } else { "disabled" };
             let rules = s.extension_rule_summary(item);
+            let actions = s.extension_action_summary(item);
             list = list.child(
                 ListRow::new(item.name.clone())
                     .key(format!("settings-ext-{index}"))
                     .description(format!(
-                        "{} · {} · {state} · {perms} · {rules}",
+                        "{} · {} · {state} · {perms} · {rules} · {actions}",
                         item.version, item.install_path
                     ))
                     .leading(

@@ -1,0 +1,12 @@
+{
+  "name": "Context Actions",
+  "version": "1.0.0",
+  "permissions": ["storage"],
+  "actions": [
+    {
+      "title": "Mark page",
+      "matches": ["https://example.com/*"],
+      "js": ["action.js"]
+    }
+  ]
+}

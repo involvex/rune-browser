@@ -209,6 +209,10 @@ impl BrowserEngine for MockEngine {
     fn drain_events(&mut self) -> Vec<EngineEvent> {
         std::mem::take(&mut self.events)
     }
+
+    fn executed_scripts(&self) -> &[(TabId, String)] {
+        &self.executed_scripts
+    }
 }
 
 fn title_for(url: &str) -> String {

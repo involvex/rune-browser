@@ -153,6 +153,10 @@ pub trait BrowserEngine {
     fn needs_frame(&self) -> bool {
         false
     }
+    /// Scripts evaluated through [`EngineCommand::ExecuteScript`]. Empty when the backend does not record them.
+    fn executed_scripts(&self) -> &[(TabId, String)] {
+        &[]
+    }
 }
 
 /// Construct the platform engine, falling back to [`MockEngine`] when WebView2 is unavailable.

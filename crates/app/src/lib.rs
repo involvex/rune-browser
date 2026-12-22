@@ -395,6 +395,75 @@ impl State {
             .unwrap_or(0)
     }
 
+    /// Actions from `item` whose matches include `url`. Empty when the folder cannot be loaded.
+    pub fn extension_actions(
+        &self,
+        item: &StoredExtension,
+        url: &str,
+    ) -> Vec<extensions::ContextAction> {
+        let Ok(loaded) = extensions::load_from_dir(PathBuf::from(&item.install_path).as_path())
+        else {
+            return Vec::new();
+        };
+        loaded
+            .manifest
+            .actions
+            .into_iter()
+            .filter(|action| extensions::url_matches_any(url, &action.matches))
+            .collect()
+    }
+
+    pub fn extension_action_summary(&self, item: &StoredExtension) -> String {
+        match extensions::load_from_dir(PathBuf::from(&item.install_path).as_path()) {
+            Ok(loaded) if loaded.manifest.actions.is_empty() => "No actions".into(),
+            Ok(loaded) => {
+                let titles: Vec<&str> = loaded
+                    .manifest
+                    .actions
+                    .iter()
+                    .map(|action| action.title.as_str())
+                    .collect();
+                format!("{} action(s): {}", titles.len(), titles.join(", "))
+            }
+            Err(_) => "Actions unavailable".into(),
+        }
+    }
+
+    /// Run a toolbar action on the active tab. No-op unless the extension is enabled and the tab still matches.
+    pub fn run_extension_action(&mut self, id: &str, title: &str) {
+        let Some(item) = self.extensions.iter().find(|item| item.id == id).cloned() else {
+            return;
+        };
+        if !item.enabled {
+            return;
+        }
+        let Some(url) = self.active_tab().map(|tab| tab.url.clone()) else {
+            return;
+        };
+        let Some(action) = self
+            .extension_actions(&item, &url)
+            .into_iter()
+            .find(|action| action.title == title)
+        else {
+            return;
+        };
+        let Some(ready) = self.injectable_for(&item) else {
+            return;
+        };
+        let scripts = extensions::action_scripts_for(&ready, &action);
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let tab_id = TabId(tab.id);
+        for script in scripts {
+            self.engine.send(EngineCommand::ExecuteScript {
+                tab: tab_id,
+                script,
+            });
+        }
+        self.extensions_open = false;
+    }
+
     pub fn set_adblock_enabled(&mut self, enabled: bool) {
         self.settings.adblock_enabled = enabled;
         self.adblocker.set_enabled(enabled);
@@ -1305,31 +1374,34 @@ impl State {
     fn extension_scripts_for(&self, url: &str) -> Vec<String> {
         let mut ready = Vec::new();
         for item in self.extensions.iter().filter(|item| item.enabled) {
-            let Ok(loaded) = extensions::load_from_dir(PathBuf::from(&item.install_path).as_path())
-            else {
-                continue;
-            };
-            let allow_storage = item.enabled
-                && item
-                    .permissions
-                    .iter()
-                    .any(|perm| perm.eq_ignore_ascii_case("storage"));
-            let storage = if allow_storage {
-                self.profile_dir
-                    .as_ref()
-                    .map(|dir| extensions::load_storage(dir, &item.id))
-                    .unwrap_or_else(|| "{}".into())
-            } else {
-                "{}".into()
-            };
-            ready.push(extensions::injectable_from_loaded(
-                item.id.clone(),
-                loaded,
-                storage,
-                allow_storage,
-            ));
+            if let Some(injectable) = self.injectable_for(item) {
+                ready.push(injectable);
+            }
         }
         extensions::scripts_for_url(url, &ready)
+    }
+
+    fn injectable_for(&self, item: &StoredExtension) -> Option<extensions::InjectableExtension> {
+        let loaded = extensions::load_from_dir(PathBuf::from(&item.install_path).as_path()).ok()?;
+        let allow_storage = item.enabled
+            && item
+                .permissions
+                .iter()
+                .any(|perm| perm.eq_ignore_ascii_case("storage"));
+        let storage = if allow_storage {
+            self.profile_dir
+                .as_ref()
+                .map(|dir| extensions::load_storage(dir, &item.id))
+                .unwrap_or_else(|| "{}".into())
+        } else {
+            "{}".into()
+        };
+        Some(extensions::injectable_from_loaded(
+            item.id.clone(),
+            loaded,
+            storage,
+            allow_storage,
+        ))
     }
 
     fn handle_extension_message(&mut self, json: &str) {
@@ -2227,6 +2299,139 @@ mod tests {
             rt.state
                 .extension_rule_summary(&rt.state.extensions[0])
                 .contains("ads.rules.test")
+        );
+    }
+
+    fn context_actions_dir() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("extensions")
+            .join("examples")
+            .join("context-actions")
+    }
+
+    #[test]
+    fn scoped_extension_rules_block_only_matching_pages() {
+        let mut state = State::default();
+        let path = request_rules_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        let id = state.extensions[0].id.clone();
+        state.toggle_extension(&id);
+        assert!(
+            state
+                .adblocker
+                .check_request(
+                    "https://scoped.rules.test/pixel",
+                    "https://news.example/story",
+                    "image",
+                    "news.example",
+                )
+                .is_block()
+        );
+        assert!(
+            !state
+                .adblocker
+                .check_request(
+                    "https://scoped.rules.test/pixel",
+                    "https://shop.example/",
+                    "image",
+                    "shop.example",
+                )
+                .is_block()
+        );
+        assert!(
+            state
+                .extension_rule_summary(&state.extensions[0])
+                .contains("scoped.rules.test (on news.example)")
+        );
+    }
+
+    #[test]
+    fn popup_actions_match_tab_and_execute_script() {
+        let mut state = State::default();
+        let path = context_actions_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        let id = state.extensions[0].id.clone();
+        state.navigate_active("https://example.com/docs".into());
+        drain(&mut state);
+        state.extensions_open = true;
+        let mut disabled = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        disabled.frame(0.0);
+        assert!(disabled.find("extensions-popup-action-0-0").is_none());
+
+        let mut state = disabled.state;
+        state.toggle_extension(&id);
+        state.extensions_open = true;
+        let mut shown = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        shown.frame(0.0);
+        assert!(shown.find("extensions-popup-action-0-0").is_some());
+
+        let mut state = shown.state;
+        state.navigate_active("https://other.test/".into());
+        drain(&mut state);
+        state.extensions_open = true;
+        let mut hidden = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        hidden.frame(0.0);
+        assert!(hidden.find("extensions-popup-action-0-0").is_none());
+
+        let mut state = hidden.state;
+        state.navigate_active("https://example.com/again".into());
+        drain(&mut state);
+        state.extensions_open = true;
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        let (x, y) = rt
+            .find("extensions-popup-action-0-0")
+            .expect("extensions-popup-action-0-0");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.extensions_open);
+        drain(&mut rt.state);
+        assert!(
+            rt.state
+                .engine
+                .executed_scripts()
+                .iter()
+                .any(|(_, script)| script.contains("data-rune-action"))
+        );
+    }
+
+    #[test]
+    fn run_extension_action_is_noop_when_disabled_or_unmatched() {
+        let mut state = State::default();
+        let path = context_actions_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        let id = state.extensions[0].id.clone();
+        state.navigate_active("https://example.com/docs".into());
+        drain(&mut state);
+        let before = state.engine.executed_scripts().len();
+        state.run_extension_action(&id, "Mark page");
+        assert_eq!(state.engine.executed_scripts().len(), before);
+
+        state.toggle_extension(&id);
+        state.navigate_active("https://other.test/".into());
+        drain(&mut state);
+        let before = state.engine.executed_scripts().len();
+        state.run_extension_action(&id, "Mark page");
+        assert_eq!(state.engine.executed_scripts().len(), before);
+        assert!(state.engine_error.is_none());
+    }
+
+    #[test]
+    fn settings_extensions_show_action_summary() {
+        let mut state = State::default();
+        let path = context_actions_dir();
+        assert!(state.install_extension_from_path(path.to_str().unwrap()));
+        state.pane = SidebarPane::Settings;
+        state.set_settings_section(SettingsSection::Extensions);
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-ext-0").is_some());
+        assert!(
+            rt.state
+                .extension_action_summary(&rt.state.extensions[0])
+                .contains("Mark page")
         );
     }
 }

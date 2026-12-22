@@ -7,6 +7,11 @@
       "matches": ["<all_urls>"],
       "block": ["ads.rules.test", "*.track.rules.test"],
       "allow": ["cdn.rules.test"]
+    },
+    {
+      "matches": ["https://news.example/*"],
+      "block": ["scoped.rules.test"],
+      "allow": []
     }
   ]
 }

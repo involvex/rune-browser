@@ -39,7 +39,7 @@
 
 ## Current work
 
-- See `ROADMAP.md`. E2 request rules and toolbar popup shipped. Next work is in `## Later` (E2 context actions, Extensions E3). Android spike was no-go on Rune `668869001c7c` because `NativeView` is an unbacked stub on Android. Extensions are a first-party Rune API, not Chrome MV2/MV3.
+- See `ROADMAP.md`. E2 follow-up (page-scoped rules + popup actions) shipped. Next work is in `## Later` (Extensions E3). Android spike was no-go on Rune `668869001c7c` because `NativeView` is an unbacked stub on Android. Extensions are a first-party Rune API, not Chrome MV2/MV3.
 
 ## Skills
 
@@ -59,4 +59,5 @@
 - On Rune `668869001c7c`, Android `NativeView` is an unbacked stub (`in_window` is false). Do not start an Android WebView backend until a pin hosts child Views. Packaging would be `rune android build --abi arm64-v8a`, not `cargo xtask android`.
 - Shared JS bridge: `EngineCommand::ExecuteScript` and `EngineEvent::WebMessage`. Cosmetic filters still inject with `AddScriptToExecuteOnDocumentCreated`.
 - E1 extensions install from a local folder (`rune-extension.json`). They start disabled. Scripts inject with `ExecuteScript` after navigation. Per-extension `storage.json` lives under the profile `extensions/<id>/` dir.
-- E2 `request_rules` are block/allow host lists compiled to `||host^` / `@@||host^` extra filter sources. Enforcement is global, same as subscribed lists. Rebuild the blocker from cached lists plus enabled extensions.
+- E2 `request_rules` compile to extra filter sources. Empty matches and `<all_urls>` stay global (`||host^`). Host-scoped matches compile to `$domain=` and apply on that initiator host and its subdomains. Scheme/path detail degrades to host. Rebuild the blocker from cached lists plus enabled extensions.
+- Manifest `actions` appear in the toolbar popup when the extension is enabled and the active tab matches. Pressing an action runs its JS with `ExecuteScript` and the same storage prelude as content scripts. Native WebView2 context-menu items are not part of this API.
