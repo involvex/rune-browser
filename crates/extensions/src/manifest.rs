@@ -39,6 +39,17 @@ pub struct RequestRule {
     pub allow: Vec<String>,
 }
 
+/// Toolbar popup action. Runs `js` on matching tabs when the user presses it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextAction {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub matches: Vec<String>,
+    #[serde(default)]
+    pub js: Vec<String>,
+}
+
 /// Parsed `rune-extension.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -50,6 +61,8 @@ pub struct Manifest {
     pub content_scripts: Vec<ContentScript>,
     #[serde(default)]
     pub request_rules: Vec<RequestRule>,
+    #[serde(default)]
+    pub actions: Vec<ContextAction>,
 }
 
 /// Manifest loaded from an install folder.
@@ -115,8 +128,11 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
     if manifest.version.trim().is_empty() {
         return Err("Extension version is required.".into());
     }
-    if manifest.content_scripts.is_empty() && manifest.request_rules.is_empty() {
-        return Err("At least one content script or request rule is required.".into());
+    if manifest.content_scripts.is_empty()
+        && manifest.request_rules.is_empty()
+        && manifest.actions.is_empty()
+    {
+        return Err("At least one content script, request rule, or action is required.".into());
     }
     crate::rules::validate_request_rules(&manifest.request_rules)?;
     for script in &manifest.content_scripts {
@@ -127,6 +143,22 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), String> {
             return Err("Each content script needs a js or css file.".into());
         }
         for rel in script.js.iter().chain(script.css.iter()) {
+            if !is_safe_relative_path(rel) {
+                return Err(format!("Unsafe script path: {rel}"));
+            }
+        }
+    }
+    for action in &manifest.actions {
+        if action.title.trim().is_empty() {
+            return Err("Each action needs a title.".into());
+        }
+        if action.matches.is_empty() {
+            return Err("Each action needs at least one match pattern.".into());
+        }
+        if action.js.is_empty() {
+            return Err("Each action needs a js file.".into());
+        }
+        for rel in &action.js {
             if !is_safe_relative_path(rel) {
                 return Err(format!("Unsafe script path: {rel}"));
             }
@@ -145,19 +177,29 @@ pub fn load_from_dir(dir: &Path) -> Result<LoadedExtension, String> {
     let manifest = parse_manifest(&text)?;
     for script in &manifest.content_scripts {
         for rel in script.js.iter().chain(script.css.iter()) {
-            let path = dir.join(rel);
-            if !path.is_file() {
-                return Err(format!("Missing file: {rel}"));
-            }
-            if !is_within_dir(dir, &path) {
-                return Err(format!("Unsafe script path: {rel}"));
-            }
+            require_asset(dir, rel)?;
+        }
+    }
+    for action in &manifest.actions {
+        for rel in &action.js {
+            require_asset(dir, rel)?;
         }
     }
     Ok(LoadedExtension {
         root: dir.to_path_buf(),
         manifest,
     })
+}
+
+fn require_asset(dir: &Path, rel: &str) -> Result<(), String> {
+    let path = dir.join(rel);
+    if !path.is_file() {
+        return Err(format!("Missing file: {rel}"));
+    }
+    if !is_within_dir(dir, &path) {
+        return Err(format!("Unsafe script path: {rel}"));
+    }
+    Ok(())
 }
 
 fn is_within_dir(root: &Path, path: &Path) -> bool {
@@ -199,12 +241,35 @@ mod tests {
         .expect("manifest");
         assert_eq!(ok.content_scripts[0].run_at, RunAt::DocumentIdle);
         assert!(ok.request_rules.is_empty());
+        assert!(ok.actions.is_empty());
         let rules_only = parse_manifest(
             r#"{"name":"Rules","version":"1.0.0","request_rules":[{"block":["ads.example"]}]}"#,
         )
         .expect("rules-only manifest");
         assert!(rules_only.content_scripts.is_empty());
         assert_eq!(rules_only.request_rules[0].block, vec!["ads.example"]);
+        let actions_only = parse_manifest(
+            r#"{"name":"Actions","version":"1.0.0","actions":[{"title":"Mark page","matches":["https://example.com/*"],"js":["action.js"]}]}"#,
+        )
+        .expect("actions-only manifest");
+        assert!(actions_only.content_scripts.is_empty());
+        assert_eq!(actions_only.actions[0].title, "Mark page");
+        assert!(parse_manifest(
+            r#"{"name":"Actions","version":"1.0.0","actions":[{"title":"","matches":["https://example.com/*"],"js":["action.js"]}]}"#
+        )
+        .is_err());
+        assert!(parse_manifest(
+            r#"{"name":"Actions","version":"1.0.0","actions":[{"title":"Mark","matches":[],"js":["action.js"]}]}"#
+        )
+        .is_err());
+        assert!(parse_manifest(
+            r#"{"name":"Actions","version":"1.0.0","actions":[{"title":"Mark","matches":["https://example.com/*"],"js":[]}]}"#
+        )
+        .is_err());
+        assert!(parse_manifest(
+            r#"{"name":"Actions","version":"1.0.0","actions":[{"title":"Mark","matches":["https://example.com/*"],"js":["../escape.js"]}]}"#
+        )
+        .is_err());
         assert!(parse_manifest(
             r#"{"name":"Rules","version":"1.0.0","request_rules":[{"block":["https://ads.example"]}]}"#
         )
@@ -218,5 +283,28 @@ mod tests {
         assert!(is_safe_relative_path("js/content.js"));
         assert!(!is_safe_relative_path("../secret.js"));
         assert!(is_sensitive_permission("storage"));
+    }
+
+    #[test]
+    fn load_from_dir_requires_action_js() {
+        let dir = std::env::temp_dir().join(format!(
+            "rune-ext-action-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("rune-extension.json"),
+            r#"{"name":"Actions","version":"1.0.0","actions":[{"title":"Mark page","matches":["https://example.com/*"],"js":["action.js"]}]}"#,
+        )
+        .unwrap();
+        assert!(load_from_dir(&dir).is_err());
+        std::fs::write(dir.join("action.js"), "window.__runeAction=1;").unwrap();
+        let loaded = load_from_dir(&dir).expect("action files present");
+        assert_eq!(loaded.manifest.actions.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

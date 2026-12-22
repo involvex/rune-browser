@@ -13,11 +13,13 @@ mod rules;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use bundle::{InjectableExtension, injectable_from_loaded, scripts_for_url};
+pub use bundle::{
+    InjectableExtension, action_scripts_for, injectable_from_loaded, scripts_for_url,
+};
 pub use manifest::{
-    ContentScript, LoadedExtension, Manifest, RequestRule, RunAt, SENSITIVE_PERMISSIONS,
-    extension_id, is_local_install_path, is_safe_relative_path, is_sensitive_permission,
-    load_from_dir, parse_manifest,
+    ContentScript, ContextAction, LoadedExtension, Manifest, RequestRule, RunAt,
+    SENSITIVE_PERMISSIONS, extension_id, is_local_install_path, is_safe_relative_path,
+    is_sensitive_permission, load_from_dir, parse_manifest,
 };
 pub use matches::{url_matches, url_matches_any};
 pub use rules::{
@@ -135,6 +137,14 @@ mod tests {
         let rules = load_from_dir(&fixture("request-rules")).expect("request-rules");
         assert!(!rules.manifest.request_rules.is_empty());
         assert!(filter_source_for_manifest("rules", &rules.manifest).is_some());
+        let actions = load_from_dir(&fixture("context-actions")).expect("context-actions");
+        assert_eq!(actions.manifest.actions.len(), 1);
+        let action = actions.manifest.actions[0].clone();
+        let scripts = action_scripts_for(
+            &injectable_from_loaded("actions", actions, r#"{"marked":1}"#.into(), true),
+            &action,
+        );
+        assert!(scripts.iter().any(|s| s.contains("data-rune-action")));
         let hello = load_from_dir(&fixture("hello-world")).unwrap();
         let scripts = scripts_for_url(
             "https://example.com/",

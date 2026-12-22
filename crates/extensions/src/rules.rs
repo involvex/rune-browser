@@ -5,6 +5,15 @@ use adblock::FilterSource;
 use crate::manifest::{Manifest, RequestRule};
 use crate::matches::url_matches;
 
+/// How a request rule applies to the initiator page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RuleScope {
+    /// Empty matches or an all-pages pattern. Compiles without `$domain=`.
+    Global,
+    /// Hosts taken from match patterns. Scheme and path detail degrade to host.
+    Domains(Vec<String>),
+}
+
 /// Normalize a host suffix such as `ads.example` or `*.ads.example`.
 pub fn normalize_rule_host(raw: &str) -> Result<String, String> {
     let mut host = raw.trim().to_ascii_lowercase();
@@ -55,31 +64,112 @@ pub fn validate_request_rules(rules: &[RequestRule]) -> Result<(), String> {
 
 /// Compile enabled-extension rules into one extra filter list.
 ///
-/// Page `matches` stay in the manifest for UI. Enforcement is global request
-/// blocking, same as subscribed filter lists.
+/// Empty `matches` and all-pages patterns stay global (`||host^`). Host-scoped
+/// patterns compile to `$domain=` so blocking applies on that initiator page
+/// and its subdomains. Scheme and path in a match pattern degrade to the host.
 pub fn filter_source_for_rules(id: &str, rules: &[RequestRule]) -> Option<FilterSource> {
-    let mut text = String::new();
+    let mut lines = Vec::new();
     for rule in rules {
+        let scope = rule_scope(&rule.matches);
         for host in &rule.block {
             if let Ok(host) = normalize_rule_host(host) {
-                text.push_str("||");
-                text.push_str(&host);
-                text.push_str("^\n");
+                push_rule_lines(&mut lines, &host, false, &scope);
             }
         }
         for host in &rule.allow {
             if let Ok(host) = normalize_rule_host(host) {
-                text.push_str("@@||");
-                text.push_str(&host);
-                text.push_str("^\n");
+                push_rule_lines(&mut lines, &host, true, &scope);
             }
         }
     }
-    if text.is_empty() {
+    if lines.is_empty() {
         None
     } else {
-        Some(FilterSource::new(format!("ext-{id}"), text))
+        Some(FilterSource::new(
+            format!("ext-{id}"),
+            lines.join("\n") + "\n",
+        ))
     }
+}
+
+fn push_rule_lines(lines: &mut Vec<String>, host: &str, allow: bool, scope: &RuleScope) {
+    let prefix = if allow { "@@||" } else { "||" };
+    match scope {
+        RuleScope::Global => {
+            let line = format!("{prefix}{host}^");
+            if !lines.iter().any(|item| item == &line) {
+                lines.push(line);
+            }
+        }
+        RuleScope::Domains(domains) => {
+            for domain in domains {
+                let line = format!("{prefix}{host}^$domain={domain}");
+                if !lines.iter().any(|item| item == &line) {
+                    lines.push(line);
+                }
+            }
+        }
+    }
+}
+
+fn rule_scope(matches: &[String]) -> RuleScope {
+    if matches.is_empty() {
+        return RuleScope::Global;
+    }
+    let mut domains = Vec::new();
+    for pattern in matches {
+        match pattern_scope(pattern) {
+            RuleScope::Global => return RuleScope::Global,
+            RuleScope::Domains(hosts) => {
+                for host in hosts {
+                    if !domains.iter().any(|item| item == &host) {
+                        domains.push(host);
+                    }
+                }
+            }
+        }
+    }
+    if domains.is_empty() {
+        RuleScope::Global
+    } else {
+        RuleScope::Domains(domains)
+    }
+}
+
+/// Map one content-script-style match pattern onto a domain scope.
+///
+/// Path and scheme are ignored. Patterns that cannot yield a host are treated
+/// as global so existing manifests keep loading.
+fn pattern_scope(pattern: &str) -> RuleScope {
+    let pattern = pattern.trim();
+    if pattern.is_empty()
+        || pattern == "<all_urls>"
+        || pattern == "*"
+        || pattern == "*://*/*"
+        || pattern == "https://*/*"
+        || pattern == "http://*/*"
+    {
+        return RuleScope::Global;
+    }
+    let host_pat = if let Some((_, rest)) = pattern.split_once("://") {
+        rest.split('/').next().unwrap_or(rest)
+    } else {
+        pattern.split('/').next().unwrap_or(pattern)
+    };
+    let host = host_pat.trim().trim_end_matches('.').to_ascii_lowercase();
+    let host = host.strip_prefix("*.").unwrap_or(&host);
+    if host.is_empty() || host == "*" {
+        return RuleScope::Global;
+    }
+    if !host
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-')
+        || host.starts_with('.')
+        || host.contains('*')
+    {
+        return RuleScope::Global;
+    }
+    RuleScope::Domains(vec![host.to_string()])
 }
 
 pub fn filter_source_for_manifest(id: &str, manifest: &Manifest) -> Option<FilterSource> {
@@ -107,33 +197,64 @@ pub fn rules_summary(rules: &[RequestRule]) -> String {
     let mut block = Vec::new();
     let mut allow = Vec::new();
     for rule in rules {
+        let scope = rule_scope(&rule.matches);
         for host in &rule.block {
-            if let Ok(host) = normalize_rule_host(host)
-                && !block.iter().any(|item| item == &host)
-            {
-                block.push(host);
+            if let Ok(host) = normalize_rule_host(host) {
+                merge_summary_host(&mut block, host, &scope);
             }
         }
         for host in &rule.allow {
-            if let Ok(host) = normalize_rule_host(host)
-                && !allow.iter().any(|item| item == &host)
-            {
-                allow.push(host);
+            if let Ok(host) = normalize_rule_host(host) {
+                merge_summary_host(&mut allow, host, &scope);
             }
         }
     }
     let mut parts = Vec::new();
     if !block.is_empty() {
-        parts.push(format!("Block: {}", block.join(", ")));
+        parts.push(format!("Block: {}", format_summary_hosts(&block)));
     }
     if !allow.is_empty() {
-        parts.push(format!("Allow: {}", allow.join(", ")));
+        parts.push(format!("Allow: {}", format_summary_hosts(&allow)));
     }
     if parts.is_empty() {
         "No request rules".into()
     } else {
         parts.join(" · ")
     }
+}
+
+fn merge_summary_host(list: &mut Vec<(String, RuleScope)>, host: String, scope: &RuleScope) {
+    if let Some((_, existing)) = list.iter_mut().find(|(item, _)| item == &host) {
+        *existing = union_scope(existing, scope);
+        return;
+    }
+    list.push((host, scope.clone()));
+}
+
+fn union_scope(left: &RuleScope, right: &RuleScope) -> RuleScope {
+    match (left, right) {
+        (RuleScope::Global, _) | (_, RuleScope::Global) => RuleScope::Global,
+        (RuleScope::Domains(a), RuleScope::Domains(b)) => {
+            let mut domains = a.clone();
+            for host in b {
+                if !domains.iter().any(|item| item == host) {
+                    domains.push(host.clone());
+                }
+            }
+            RuleScope::Domains(domains)
+        }
+    }
+}
+
+fn format_summary_hosts(hosts: &[(String, RuleScope)]) -> String {
+    hosts
+        .iter()
+        .map(|(host, scope)| match scope {
+            RuleScope::Global => host.clone(),
+            RuleScope::Domains(domains) => format!("{host} (on {})", domains.join(", ")),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -209,6 +330,169 @@ mod tests {
                 "news.example",
             ),
             adblock::BlockDecision::Allow
+        );
+    }
+
+    #[test]
+    fn scoped_matches_compile_to_domain_filters() {
+        let source = filter_source_for_rules(
+            "ext-3",
+            &[RequestRule {
+                matches: vec!["https://news.example/*".into()],
+                block: vec!["ads.rules.test".into()],
+                allow: vec!["cdn.rules.test".into()],
+            }],
+        )
+        .unwrap();
+        assert!(
+            source
+                .text
+                .contains("||ads.rules.test^$domain=news.example")
+        );
+        assert!(
+            source
+                .text
+                .contains("@@||cdn.rules.test^$domain=news.example")
+        );
+        assert!(!source.text.contains("||ads.rules.test^\n"));
+
+        let global = filter_source_for_rules(
+            "ext-3",
+            &[RequestRule {
+                matches: vec!["<all_urls>".into()],
+                block: vec!["ads.rules.test".into()],
+                allow: Vec::new(),
+            }],
+        )
+        .unwrap();
+        assert!(global.text.contains("||ads.rules.test^"));
+        assert!(!global.text.contains("$domain="));
+    }
+
+    #[test]
+    fn scoped_block_applies_on_matching_page_and_subdomain() {
+        let source = filter_source_for_rules(
+            "ext-4",
+            &[RequestRule {
+                matches: vec!["https://news.example/story*".into()],
+                block: vec!["ads.rules.test".into()],
+                allow: Vec::new(),
+            }],
+        )
+        .unwrap();
+        let blocker = AdBlocker::with_starter();
+        blocker.replace_lists(vec![source]);
+        assert!(
+            blocker
+                .check_request(
+                    "https://ads.rules.test/pixel",
+                    "https://news.example/story",
+                    "image",
+                    "news.example",
+                )
+                .is_block()
+        );
+        assert!(
+            blocker
+                .check_request(
+                    "https://ads.rules.test/pixel",
+                    "https://www.news.example/story",
+                    "image",
+                    "www.news.example",
+                )
+                .is_block()
+        );
+        assert_eq!(
+            blocker.check_request(
+                "https://ads.rules.test/pixel",
+                "https://shop.example/",
+                "image",
+                "shop.example",
+            ),
+            adblock::BlockDecision::Allow
+        );
+    }
+
+    #[test]
+    fn scoped_allow_only_excuses_on_its_page() {
+        let source = filter_source_for_rules(
+            "ext-5",
+            &[
+                RequestRule {
+                    matches: Vec::new(),
+                    block: vec!["tracker.rules.test".into()],
+                    allow: Vec::new(),
+                },
+                RequestRule {
+                    matches: vec!["https://news.example/*".into()],
+                    block: Vec::new(),
+                    allow: vec!["tracker.rules.test".into()],
+                },
+            ],
+        )
+        .unwrap();
+        let blocker = AdBlocker::with_starter();
+        blocker.replace_lists(vec![source]);
+        assert_eq!(
+            blocker.check_request(
+                "https://tracker.rules.test/x",
+                "https://news.example/",
+                "script",
+                "news.example",
+            ),
+            adblock::BlockDecision::Allow
+        );
+        assert!(
+            blocker
+                .check_request(
+                    "https://tracker.rules.test/x",
+                    "https://shop.example/",
+                    "script",
+                    "shop.example",
+                )
+                .is_block()
+        );
+    }
+
+    #[test]
+    fn empty_matches_still_block_everywhere() {
+        let source = filter_source_for_rules(
+            "ext-6",
+            &[RequestRule {
+                matches: Vec::new(),
+                block: vec!["ads.rules.test".into()],
+                allow: Vec::new(),
+            }],
+        )
+        .unwrap();
+        let blocker = AdBlocker::with_starter();
+        blocker.replace_lists(vec![source]);
+        assert!(
+            blocker
+                .check_request(
+                    "https://ads.rules.test/pixel",
+                    "https://shop.example/",
+                    "image",
+                    "shop.example",
+                )
+                .is_block()
+        );
+    }
+
+    #[test]
+    fn summary_notes_scoped_hosts() {
+        let summary = rules_summary(&[RequestRule {
+            matches: vec!["https://news.example/*".into()],
+            block: vec!["ads.example".into()],
+            allow: vec!["cdn.example".into()],
+        }]);
+        assert!(
+            summary.contains("ads.example (on news.example)"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("cdn.example (on news.example)"),
+            "{summary}"
         );
     }
 }

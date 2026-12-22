@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::manifest::{LoadedExtension, RunAt};
+use crate::manifest::{ContextAction, LoadedExtension, RunAt};
 use crate::matches::url_matches_any;
 
 /// One enabled extension ready for injection.
@@ -44,6 +44,17 @@ pub fn scripts_for_url(url: &str, extensions: &[InjectableExtension]) -> Vec<Str
                     }
                 }
             }
+        }
+    }
+    out
+}
+
+/// Scripts for one toolbar action: storage prelude, then wrapped JS files.
+pub fn action_scripts_for(ext: &InjectableExtension, action: &ContextAction) -> Vec<String> {
+    let mut out = vec![prelude(ext)];
+    for js in &action.js {
+        if let Ok(text) = read_asset(&ext.root, js) {
+            out.push(wrap_js(&ext.id, &text));
         }
     }
     out
@@ -153,6 +164,43 @@ mod tests {
         let js = joined.find("window.early=1").unwrap();
         assert!(css < js, "{joined}");
         assert!(scripts_for_url("https://other.test/", &[]).is_empty());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn action_scripts_include_prelude_and_gated_storage() {
+        let base = std::env::temp_dir().join(format!(
+            "rune-ext-action-bundle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(
+            base.join("rune-extension.json"),
+            r#"{"name":"Actions","version":"1.0.0","permissions":["storage"],"actions":[{"title":"Mark page","matches":["https://example.com/*"],"js":["action.js"]}]}"#,
+        )
+        .unwrap();
+        fs::write(base.join("action.js"), "window.__runeAction=1;").unwrap();
+        let loaded = load_from_dir(&base).unwrap();
+        let action = loaded.manifest.actions[0].clone();
+        let with_storage =
+            injectable_from_loaded("ext-act", loaded.clone(), r#"{"seen":true}"#.into(), true);
+        let scripts = action_scripts_for(&with_storage, &action);
+        let joined = scripts.join("\n");
+        assert!(joined.contains("window.__runeCurrent"), "{joined}");
+        assert!(
+            joined.contains("\"seen\":true") || joined.contains("seen"),
+            "{joined}"
+        );
+        assert!(joined.contains("window.__runeAction=1"), "{joined}");
+
+        let gated = injectable_from_loaded("ext-act", loaded, r#"{"seen":true}"#.into(), false);
+        let gated_scripts = action_scripts_for(&gated, &action).join("\n");
+        assert!(gated_scripts.contains("storage:{}"), "{gated_scripts}");
+        assert!(!gated_scripts.contains("seen"), "{gated_scripts}");
         let _ = fs::remove_dir_all(&base);
     }
 }
