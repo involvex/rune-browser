@@ -37,7 +37,7 @@
 
 ## Current work
 
-- Light desktop browser: tabs, WebView2 HTML5/MSE video + fullscreen, starter ad blocking, persisted settings/session, history, bookmarks, filter lists, and a System/Light/Dark theme.
+- See `ROADMAP.md`. Next Now item: Extended Settings Menu. Android is a gated spike. Extensions are a first-party Rune API, not Chrome MV2/MV3.
 
 ## Skills
 
