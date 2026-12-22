@@ -69,7 +69,10 @@ pub fn import_extension_zip(
         let mut entry = archive
             .by_index(index)
             .map_err(|err| format!("Invalid extension zip: {err}"))?;
-        let raw_name = entry.name().replace('\\', "/");
+        let raw_name = entry
+            .name()
+            .map_err(|err| format!("Invalid extension zip: {err}"))?
+            .replace('\\', "/");
         let name = raw_name.trim_end_matches('/').trim();
         if name.is_empty() {
             continue;
