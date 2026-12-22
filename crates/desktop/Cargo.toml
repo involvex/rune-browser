@@ -20,3 +20,6 @@ adblock = { package = "rune-adblock", path = "../adblock" }
 app = { path = "../app" }
 engine = { path = "../engine" }
 rune = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.56"
