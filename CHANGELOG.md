@@ -10,3 +10,4 @@
 
 ### Docs
 - docs: add ROADMAP.md and point AGENTS.md to it
+- docs: record third-party cookie spike as no-go on webview2-com 0.39.1
