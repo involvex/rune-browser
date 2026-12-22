@@ -39,7 +39,7 @@
 
 ## Current work
 
-- See `ROADMAP.md`. Extensions E3 (`.rune-ext.zip` packaging, import, hash display, developer docs) shipped. Next work is in `## Later` (optional MV2/MV3 subset loader, Extensions follow-ups). Android spike was no-go on Rune `668869001c7c` because `NativeView` is an unbacked stub on Android. Extensions are a first-party Rune API, not Chrome MV2/MV3.
+- See `ROADMAP.md`. Extensions E3 (`.rune-ext.zip` packaging, import, hash display, developer docs) shipped. Next work is in `## Later` (optional MV2/MV3 subset loader, Extensions follow-ups). Android spike remains no-go: `NativeView` is an unbacked stub on the current pin and on current Rune `dev`. Extensions are a first-party Rune API, not Chrome MV2/MV3.
 
 ## Skills
 
@@ -56,7 +56,7 @@
 - Filter lists cache under `%LOCALAPPDATA%\rune-browser\adblock`. Desktop calls `enable_filter_lists`; headless tests do not download lists.
 - Theme is `system`, `light`, or `dark` on `settings.theme` in `profile.json`. `system` follows the OS; missing values stay `system`.
 - Startup is `restore_tabs` or `homepage`; new-tab is `new_tab_page` or `homepage`; `search_preset` is `duckduckgo`, `google`, `bing`, `brave`, or `custom`. Legacy profiles keep restore-tabs / new-tab-page / DuckDuckGo defaults.
-- On Rune `668869001c7c`, Android `NativeView` is an unbacked stub (`in_window` is false). Do not start an Android WebView backend until a pin hosts child Views. Packaging would be `rune android build --abi arm64-v8a`, not `cargo xtask android`.
+- On Rune `668869001c7c` and current `dev` (`5bc9f5c52531`), Android `NativeView` is an unbacked stub (`in_window` is false). Upstream closed Android `NativeView` hosting as not planned ([#9577](https://github.com/anomalyco/rune/issues/9577)). Do not start an Android WebView backend until a pin hosts child Views. Packaging would be `rune android build --abi arm64-v8a`, not `cargo xtask android`.
 - Shared JS bridge: `EngineCommand::ExecuteScript` and `EngineEvent::WebMessage`. Cosmetic filters still inject with `AddScriptToExecuteOnDocumentCreated`.
 - E1 extensions install from a local folder (`rune-extension.json`). They start disabled. Scripts inject with `ExecuteScript` after navigation. Per-extension `storage.json` lives under the profile `extensions/<id>/` dir.
 - E2 `request_rules` compile to extra filter sources. Empty matches and `<all_urls>` stay global (`||host^`). Host-scoped matches compile to `$domain=` and apply on that initiator host and its subdomains. Scheme/path detail degrades to host. Rebuild the blocker from cached lists plus enabled extensions.
