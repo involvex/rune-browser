@@ -8,6 +8,7 @@
 mod bundle;
 mod manifest;
 mod matches;
+mod package;
 mod rules;
 
 use std::fs;
@@ -22,6 +23,7 @@ pub use manifest::{
     is_sensitive_permission, load_from_dir, parse_manifest,
 };
 pub use matches::{url_matches, url_matches_any};
+pub use package::{extension_content_hash, import_extension_zip, package_extension_dir};
 pub use rules::{
     filter_source_for_manifest, filter_source_for_rules, normalize_rule_host, rule_count,
     rules_apply_to_url, rules_summary, validate_request_rules,

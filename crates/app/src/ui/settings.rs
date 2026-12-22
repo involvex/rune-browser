@@ -458,13 +458,15 @@ fn extensions_section(s: &State, k: &Kit) -> El {
                 format!("Permissions: {}", item.permissions.join(", "))
             };
             let state = if item.enabled { "enabled" } else { "disabled" };
+            let export_id = item.id.clone();
             let rules = s.extension_rule_summary(item);
             let actions = s.extension_action_summary(item);
+            let hash = s.extension_hash_summary(item);
             list = list.child(
                 ListRow::new(item.name.clone())
                     .key(format!("settings-ext-{index}"))
                     .description(format!(
-                        "{} · {} · {state} · {perms} · {rules} · {actions}",
+                        "{} · {} · {state} · {perms} · {rules} · {actions} · {hash}",
                         item.version, item.install_path
                     ))
                     .leading(
@@ -486,6 +488,15 @@ fn extensions_section(s: &State, k: &Kit) -> El {
                                     .key(format!("settings-ext-reset-{index}")),
                             )
                             .child(
+                                Button::new("Export .rune-ext.zip")
+                                    .variant(ButtonVariant::Ghost)
+                                    .on_press(move |s: &mut State| {
+                                        s.export_extension(&export_id);
+                                    })
+                                    .build(k)
+                                    .key(format!("settings-ext-export-{index}")),
+                            )
+                            .child(
                                 IconButton::new(&glyphs::CLOSE)
                                     .variant(IconButtonVariant::Ghost)
                                     .label("Remove extension")
@@ -502,15 +513,15 @@ fn extensions_section(s: &State, k: &Kit) -> El {
 
     body = body
         .child(
-            text("Install from a local folder")
+            text("Install from a local folder or .rune-ext.zip")
                 .font(FONT_UI)
                 .color(k.c.text_muted),
         )
         .child(
             TextInput::new(&s.extension_draft)
                 .width(None)
-                .label("Extension folder")
-                .placeholder(r"C:\extensions\hello-world")
+                .label("Extension folder or zip")
+                .placeholder(r"C:\extensions\hello-world.rune-ext.zip")
                 .on_edit(|s: &mut State| &mut s.extension_draft)
                 .on_submit(|s: &mut State, _| s.install_extension_from_draft())
                 .build(k)
@@ -538,6 +549,14 @@ fn extensions_section(s: &State, k: &Kit) -> El {
                 .on_press(|s: &mut State| s.cancel_extension_install())
                 .build(k)
                 .key("settings-ext-cancel"),
+        );
+    }
+    if let Some(message) = s.extension_export_message.clone() {
+        body = body.child(
+            text(message)
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-ext-export-msg"),
         );
     }
     let error = s.extension_error.clone().unwrap_or_default();

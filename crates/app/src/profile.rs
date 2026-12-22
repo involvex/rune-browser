@@ -36,6 +36,8 @@ pub struct StoredExtension {
     pub install_path: String,
     #[serde(default)]
     pub permissions: Vec<String>,
+    #[serde(default)]
+    pub source_hash: Option<String>,
 }
 
 /// Chrome palette. `system` follows the OS appearance.
@@ -490,6 +492,10 @@ mod tests {
             SearchEnginePreset::DuckDuckGo
         );
         assert!(parsed.extensions.is_empty());
+        let legacy_ext = r#"{"extensions":[{"id":"ext-1","name":"Hello","version":"1.0.0","install_path":"C:\\ext"}]}"#;
+        let parsed_ext: Profile = serde_json::from_str(legacy_ext).expect("legacy extension");
+        assert_eq!(parsed_ext.extensions.len(), 1);
+        assert!(parsed_ext.extensions[0].source_hash.is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

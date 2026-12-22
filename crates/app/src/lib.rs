@@ -4,7 +4,7 @@ mod profile;
 mod ui;
 mod view;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -147,6 +147,7 @@ pub struct State {
     pub extension_draft: TextEdit,
     pub extension_error: Option<String>,
     pub extension_confirm_install: bool,
+    pub extension_export_message: Option<String>,
     injected_urls: Vec<(u64, String)>,
     pending_inject: Vec<(u64, String)>,
 }
@@ -201,6 +202,7 @@ impl State {
             extension_draft: TextEdit::new(""),
             extension_error: None,
             extension_confirm_install: false,
+            extension_export_message: None,
             injected_urls: Vec::new(),
             pending_inject: Vec::new(),
         };
@@ -411,6 +413,12 @@ impl State {
             .into_iter()
             .filter(|action| extensions::url_matches_any(url, &action.matches))
             .collect()
+    }
+
+    pub fn extension_hash_summary(&self, item: &StoredExtension) -> String {
+        item.source_hash
+            .clone()
+            .unwrap_or_else(|| "Hash unavailable".into())
     }
 
     pub fn extension_action_summary(&self, item: &StoredExtension) -> String {
@@ -1216,7 +1224,8 @@ impl State {
         if !self.extension_confirm_install {
             self.extension_error = None;
             if path.is_empty() {
-                self.extension_error = Some("Enter a local extension folder.".into());
+                self.extension_error =
+                    Some("Enter a local extension folder or .rune-ext.zip.".into());
                 return;
             }
             if !extensions::is_local_install_path(&path) {
@@ -1246,30 +1255,67 @@ impl State {
             return false;
         }
         let src = PathBuf::from(path);
-        let loaded = match extensions::load_from_dir(&src) {
-            Ok(loaded) => loaded,
-            Err(err) => {
-                self.extension_error = Some(err);
-                return false;
-            }
-        };
-        let id = extensions::extension_id(&loaded.manifest.name, path);
-        if self.extensions.iter().any(|item| item.id == id) {
-            self.extension_error = Some("That extension is already installed.".into());
-            return false;
-        }
-        let install_path = if let Some(profile_dir) = self.profile_dir.clone() {
-            let dest = extensions::profile_extension_dir(&profile_dir, &id);
-            match extensions::copy_extension_dir(&src, &dest) {
-                Ok(_) => dest.to_string_lossy().into_owned(),
+        let zip_install = is_extension_zip(&src);
+        let mut staging = None;
+        let loaded = if zip_install {
+            let dest = std::env::temp_dir().join(format!(
+                "rune-ext-import-{}-{}",
+                std::process::id(),
+                profile::now_ms()
+            ));
+            match extensions::import_extension_zip(&src, &dest) {
+                Ok((loaded, _)) => {
+                    staging = Some(dest);
+                    loaded
+                }
                 Err(err) => {
                     self.extension_error = Some(err);
                     return false;
                 }
             }
         } else {
-            src.to_string_lossy().into_owned()
+            match extensions::load_from_dir(&src) {
+                Ok(loaded) => loaded,
+                Err(err) => {
+                    self.extension_error = Some(err);
+                    return false;
+                }
+            }
         };
+        let install_src = staging.clone().unwrap_or_else(|| src.clone());
+        let id = extensions::extension_id(&loaded.manifest.name, path);
+        if self.extensions.iter().any(|item| item.id == id) {
+            if let Some(dir) = staging {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            self.extension_error = Some("That extension is already installed.".into());
+            return false;
+        }
+        let install_path = if let Some(profile_dir) = self.profile_dir.clone() {
+            let dest = extensions::profile_extension_dir(&profile_dir, &id);
+            match extensions::copy_extension_dir(&install_src, &dest) {
+                Ok(_) => {
+                    if let Some(dir) = staging {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    dest.to_string_lossy().into_owned()
+                }
+                Err(err) => {
+                    if let Some(dir) = staging {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    self.extension_error = Some(err);
+                    return false;
+                }
+            }
+        } else {
+            install_src.to_string_lossy().into_owned()
+        };
+        let source_hash = extensions::load_from_dir(Path::new(&install_path))
+            .ok()
+            .and_then(|copied| {
+                extensions::extension_content_hash(Path::new(&install_path), &copied.manifest).ok()
+            });
         self.extensions.push(StoredExtension {
             id,
             name: loaded.manifest.name,
@@ -1277,6 +1323,7 @@ impl State {
             enabled: false,
             install_path,
             permissions: loaded.manifest.permissions,
+            source_hash,
         });
         self.rebuild_blocker();
         self.persist_if_changed();
@@ -1303,6 +1350,35 @@ impl State {
         }
         self.rebuild_blocker();
         self.persist_if_changed();
+    }
+
+    pub fn export_extension(&mut self, id: &str) -> bool {
+        self.extension_error = None;
+        self.extension_export_message = None;
+        let Some(item) = self.extensions.iter().find(|item| item.id == id).cloned() else {
+            self.extension_error = Some("That extension is not installed.".into());
+            return false;
+        };
+        let Some(profile_dir) = self.profile_dir.clone() else {
+            self.extension_error = Some("Export needs a saved profile directory.".into());
+            return false;
+        };
+        let export_dir = profile_dir.join("extensions-export");
+        let version = sanitize_export_token(&item.version);
+        let export_path = export_dir.join(format!("{}-{version}.rune-ext.zip", item.id));
+        match extensions::package_extension_dir(Path::new(&item.install_path), &export_path) {
+            Ok(hash) => {
+                self.extension_export_message = Some(format!(
+                    "Exported {} ({hash})",
+                    export_path.to_string_lossy()
+                ));
+                true
+            }
+            Err(err) => {
+                self.extension_error = Some(err);
+                false
+            }
+        }
     }
 
     pub fn reset_extension_storage(&mut self, id: &str) {
@@ -1571,6 +1647,32 @@ pub fn desktop_spec() -> AppSpec<State> {
         on_key: Some(on_key),
         min_size: Some((800.0, 560.0)),
         ..AppSpec::new(TITLE, (1100.0, 740.0), State::default, view::view)
+    }
+}
+
+fn is_extension_zip(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+}
+
+fn sanitize_export_token(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "export".into()
+    } else {
+        cleaned
     }
 }
 
@@ -2433,5 +2535,50 @@ mod tests {
                 .extension_action_summary(&rt.state.extensions[0])
                 .contains("Mark page")
         );
+    }
+
+    #[test]
+    fn extensions_install_from_zip_and_export() {
+        let dir = temp_profile_dir("ext-zip");
+        let zip_path = dir.join("hello-world.rune-ext.zip");
+        std::fs::create_dir_all(&dir).unwrap();
+        let packed = extensions::package_extension_dir(&hello_world_dir(), &zip_path).unwrap();
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        assert!(state.install_extension_from_path(zip_path.to_str().unwrap()));
+        assert_eq!(state.extensions.len(), 1);
+        assert_eq!(
+            state.extensions[0].source_hash.as_deref(),
+            Some(packed.as_str())
+        );
+        let loaded =
+            extensions::load_from_dir(std::path::Path::new(&state.extensions[0].install_path))
+                .unwrap();
+        assert_eq!(
+            packed,
+            extensions::extension_content_hash(
+                std::path::Path::new(&state.extensions[0].install_path),
+                &loaded.manifest
+            )
+            .unwrap()
+        );
+        let id = state.extensions[0].id.clone();
+        assert!(state.export_extension(&id));
+        let message = state
+            .extension_export_message
+            .clone()
+            .expect("export message");
+        assert!(message.contains(&packed));
+        let export_path = dir
+            .join("extensions-export")
+            .join(format!("{}-1.0.0.rune-ext.zip", id));
+        assert!(export_path.is_file());
+        state.pane = SidebarPane::Settings;
+        state.set_settings_section(SettingsSection::Extensions);
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-ext-export-0").is_some());
+        assert!(rt.find("settings-ext-export-msg").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
