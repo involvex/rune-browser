@@ -5,7 +5,7 @@
 - `rune dev` — desktop hot reload / watch-and-restart
 - `rune check` — verify pins and `cargo check`
 - `cargo test -p rune-adblock` — ad-block unit tests (`-p adblock` is ambiguous with the crates.io engine)
-- `cargo test -p rune-extensions` — content-script manifest, match, and bundle tests
+- `cargo test -p rune-extensions` — content-script manifest, match, bundle, and zip package tests
 - `cargo test -p engine` — mock engine tests
 - `cargo test -p app` — headless shell tests
 - `.\scripts\release.ps1` — patch bump, changelog, commit, annotated `v*` tag, and push (`-Bump minor|major`, `-Version`, `-DryRun`, `-Yes`)
@@ -39,7 +39,7 @@
 
 ## Current work
 
-- See `ROADMAP.md`. E2 follow-up (page-scoped rules + popup actions) shipped. Next work is in `## Later` (Extensions E3). Android spike was no-go on Rune `668869001c7c` because `NativeView` is an unbacked stub on Android. Extensions are a first-party Rune API, not Chrome MV2/MV3.
+- See `ROADMAP.md`. Extensions E3 (`.rune-ext.zip` packaging, import, hash display, developer docs) shipped. Next work is in `## Later` (optional MV2/MV3 subset loader, Extensions follow-ups). Android spike was no-go on Rune `668869001c7c` because `NativeView` is an unbacked stub on Android. Extensions are a first-party Rune API, not Chrome MV2/MV3.
 
 ## Skills
 
@@ -61,3 +61,4 @@
 - E1 extensions install from a local folder (`rune-extension.json`). They start disabled. Scripts inject with `ExecuteScript` after navigation. Per-extension `storage.json` lives under the profile `extensions/<id>/` dir.
 - E2 `request_rules` compile to extra filter sources. Empty matches and `<all_urls>` stay global (`||host^`). Host-scoped matches compile to `$domain=` and apply on that initiator host and its subdomains. Scheme/path detail degrades to host. Rebuild the blocker from cached lists plus enabled extensions.
 - Manifest `actions` appear in the toolbar popup when the extension is enabled and the active tab matches. Pressing an action runs its JS with `ExecuteScript` and the same storage prelude as content scripts. Native WebView2 context-menu items are not part of this API.
+- E3 accepts a folder or `.rune-ext.zip`. Import rejects zip-slip names before extraction. The displayed `sha256:` hash covers `rune-extension.json` plus referenced js/css assets in sorted path order, so folder and zip installs of the same files match. Developer docs: `crates/extensions/README.md`.
