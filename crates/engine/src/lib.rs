@@ -12,6 +12,7 @@ mod mock;
 #[cfg(target_os = "windows")]
 pub mod webview2;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use adblock::AdBlocker;
@@ -180,6 +181,124 @@ pub trait BrowserEngine {
     fn context_menu_items(&self, _tab: TabId) -> &[ContextMenuEntry] {
         &[]
     }
+    fn set_zoom_factor(&mut self, _factor: f64) {}
+    fn set_font_size_percent(&mut self, _percent: u16) {}
+    fn set_https_only(&mut self, _enabled: bool) {}
+    fn set_block_popups(&mut self, _enabled: bool) {}
+    fn set_download_dir(&mut self, _dir: Option<PathBuf>) {}
+    fn zoom_factor(&self) -> f64 {
+        1.0
+    }
+    fn font_size_percent(&self) -> u16 {
+        100
+    }
+    fn https_only(&self) -> bool {
+        false
+    }
+    fn block_popups(&self) -> bool {
+        false
+    }
+    fn download_dir(&self) -> Option<PathBuf> {
+        None
+    }
+}
+
+/// True when `host` is loopback or a `.local` name and should stay on HTTP.
+pub fn is_local_host(host: &str) -> bool {
+    let host = host
+        .trim()
+        .trim_matches(|c| c == '[' || c == ']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    host == "localhost"
+        || host == "127.0.0.1"
+        || host == "::1"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+}
+
+/// Host of an `http://` or `https://` URL, without port or userinfo.
+pub fn url_host(url: &str) -> Option<String> {
+    let url = url.trim();
+    let lower = url.to_ascii_lowercase();
+    let rest = if let Some(rest) = lower.strip_prefix("https://") {
+        &url[url.len() - rest.len()..]
+    } else {
+        let rest = lower.strip_prefix("http://")?;
+        &url[url.len() - rest.len()..]
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let hostport = authority.rsplit('@').next().unwrap_or(authority);
+    if hostport.starts_with('[') {
+        let end = hostport.find(']')?;
+        return Some(hostport[1..end].to_string());
+    }
+    let host = hostport.split(':').next().unwrap_or(hostport);
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+/// HTTPS-only should cancel this navigation: `http://` to a non-local host.
+pub fn should_block_http_navigation(https_only: bool, url: &str) -> bool {
+    if !https_only {
+        return false;
+    }
+    let lower = url.trim().to_ascii_lowercase();
+    if !lower.starts_with("http://") {
+        return false;
+    }
+    match url_host(url) {
+        Some(host) => !is_local_host(&host),
+        None => true,
+    }
+}
+
+/// Open a new tab for a `window.open` / `target=_blank` request.
+/// When pop-up blocking is on, only user-initiated requests open a tab.
+pub fn should_open_new_tab(block_popups: bool, user_initiated: bool) -> bool {
+    !block_popups || user_initiated
+}
+
+/// Pick `dir/file_name`, adding ` (1)`, ` (2)`, … when that path already exists.
+pub fn dedupe_download_path(dir: &Path, file_name: &str) -> PathBuf {
+    let file_name = Path::new(file_name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("download");
+    let candidate = dir.join(file_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(file_name);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file_name);
+    let ext = path.extension().and_then(|s| s.to_str());
+    for n in 1..10_000 {
+        let name = match ext {
+            Some(ext) if !ext.is_empty() => format!("{stem} ({n}).{ext}"),
+            _ => format!("{stem} ({n})"),
+        };
+        let next = dir.join(name);
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{stem} (dup)"))
+}
+
+/// Document-created script that sets the root font size. Empty at 100%.
+pub fn font_size_script(percent: u16) -> String {
+    if percent == 100 {
+        String::new()
+    } else {
+        format!("document.documentElement.style.fontSize = '{percent}%';")
+    }
 }
 
 /// Construct the platform engine, falling back to [`MockEngine`] when WebView2 is unavailable.
@@ -198,5 +317,67 @@ pub fn platform_engine(adblocker: Arc<AdBlocker>) -> (Box<dyn BrowserEngine>, Op
             Box::new(MockEngine::new()),
             Some("This build uses the mock engine; native page rendering is Windows WebView2 for now.".into()),
         )
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::let_underscore_must_use
+)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn should_open_new_tab_truth_table() {
+        assert!(should_open_new_tab(false, false));
+        assert!(should_open_new_tab(false, true));
+        assert!(!should_open_new_tab(true, false));
+        assert!(should_open_new_tab(true, true));
+    }
+
+    #[test]
+    fn local_hosts_are_exempt_from_https_only() {
+        assert!(is_local_host("localhost"));
+        assert!(is_local_host("127.0.0.1"));
+        assert!(is_local_host("::1"));
+        assert!(is_local_host("printer.local"));
+        assert!(!is_local_host("example.com"));
+        assert!(!should_block_http_navigation(false, "http://example.com"));
+        assert!(should_block_http_navigation(
+            true,
+            "http://example.com/path"
+        ));
+        assert!(!should_block_http_navigation(
+            true,
+            "http://localhost:3000/"
+        ));
+        assert!(!should_block_http_navigation(true, "https://example.com"));
+        assert!(!should_block_http_navigation(true, "file:///tmp/page.html"));
+    }
+
+    #[test]
+    fn dedupe_download_path_numbers_existing_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "rune-engine-dedupe-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let first = dedupe_download_path(&dir, "report.pdf");
+        assert_eq!(first, dir.join("report.pdf"));
+        fs::write(&first, b"one").expect("write first");
+        let second = dedupe_download_path(&dir, "report.pdf");
+        assert_eq!(second, dir.join("report (1).pdf"));
+        fs::write(&second, b"two").expect("write second");
+        let third = dedupe_download_path(&dir, "report.pdf");
+        assert_eq!(third, dir.join("report (2).pdf"));
+        let nested = dedupe_download_path(&dir, r"C:\tmp\notes.txt");
+        assert_eq!(nested, dir.join("notes.txt"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

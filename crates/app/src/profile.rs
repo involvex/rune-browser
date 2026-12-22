@@ -188,6 +188,114 @@ impl SearchEnginePreset {
     }
 }
 
+/// Default page zoom, stored as a percent of 100.
+pub const ZOOM_PRESETS: [u16; 6] = [50, 75, 100, 125, 150, 200];
+pub const ZOOM_LABELS: [&str; 6] = ["50%", "75%", "100%", "125%", "150%", "200%"];
+
+pub fn clamp_zoom(percent: u16) -> u16 {
+    percent.clamp(50, 200)
+}
+
+pub fn zoom_index(percent: u16) -> usize {
+    let percent = clamp_zoom(percent);
+    ZOOM_PRESETS
+        .iter()
+        .position(|preset| *preset == percent)
+        .unwrap_or(2)
+}
+
+pub fn zoom_from_index(index: usize) -> u16 {
+    ZOOM_PRESETS.get(index).copied().unwrap_or(100)
+}
+
+/// Root font-size preset applied as a percent of the page default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontSizeChoice {
+    VerySmall,
+    Small,
+    #[default]
+    Medium,
+    Large,
+    VeryLarge,
+}
+
+impl FontSizeChoice {
+    pub const LABELS: [&'static str; 5] = ["Very small", "Small", "Medium", "Large", "Very large"];
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            0 => Self::VerySmall,
+            1 => Self::Small,
+            3 => Self::Large,
+            4 => Self::VeryLarge,
+            _ => Self::Medium,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::VerySmall => 0,
+            Self::Small => 1,
+            Self::Medium => 2,
+            Self::Large => 3,
+            Self::VeryLarge => 4,
+        }
+    }
+
+    pub fn percent(self) -> u16 {
+        match self {
+            Self::VerySmall => 80,
+            Self::Small => 90,
+            Self::Medium => 100,
+            Self::Large => 110,
+            Self::VeryLarge => 125,
+        }
+    }
+}
+
+/// How often enabled filter lists refresh in the background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterRefreshInterval {
+    #[default]
+    Manual,
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+impl FilterRefreshInterval {
+    pub const LABELS: [&'static str; 4] = ["Manual", "Daily", "Weekly", "Monthly"];
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Daily,
+            2 => Self::Weekly,
+            3 => Self::Monthly,
+            _ => Self::Manual,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Manual => 0,
+            Self::Daily => 1,
+            Self::Weekly => 2,
+            Self::Monthly => 3,
+        }
+    }
+
+    pub fn hours(self) -> Option<u64> {
+        match self {
+            Self::Manual => None,
+            Self::Daily => Some(24),
+            Self::Weekly => Some(24 * 7),
+            Self::Monthly => Some(24 * 30),
+        }
+    }
+}
+
 /// `{}` query template that `normalize_input` can apply.
 pub fn valid_search_template(template: &str) -> bool {
     let template = template.trim();
@@ -218,6 +326,18 @@ pub struct StoredSettings {
     pub new_tab_behavior: NewTabBehavior,
     #[serde(default)]
     pub search_preset: SearchEnginePreset,
+    #[serde(default = "default_zoom")]
+    pub default_zoom_percent: u16,
+    #[serde(default)]
+    pub font_size: FontSizeChoice,
+    #[serde(default)]
+    pub https_only: bool,
+    #[serde(default)]
+    pub block_popups: bool,
+    #[serde(default)]
+    pub filter_refresh_interval: FilterRefreshInterval,
+    #[serde(default)]
+    pub downloads_dir: String,
 }
 
 impl Default for StoredSettings {
@@ -232,6 +352,12 @@ impl Default for StoredSettings {
             startup_behavior: StartupBehavior::RestoreTabs,
             new_tab_behavior: NewTabBehavior::NewTabPage,
             search_preset: SearchEnginePreset::DuckDuckGo,
+            default_zoom_percent: default_zoom(),
+            font_size: FontSizeChoice::Medium,
+            https_only: false,
+            block_popups: false,
+            filter_refresh_interval: FilterRefreshInterval::Manual,
+            downloads_dir: String::new(),
         }
     }
 }
@@ -355,6 +481,28 @@ fn default_true() -> bool {
     true
 }
 
+fn default_zoom() -> u16 {
+    100
+}
+
+/// Pretty-print a profile the same way [`save_profile`] writes `profile.json`.
+pub fn export_profile_json(profile: &Profile) -> Result<String, String> {
+    serde_json::to_string_pretty(profile).map_err(|e| e.to_string())
+}
+
+/// Parse an exported profile. Invalid JSON is rejected. Filter lists are
+/// normalized and an invalid search template falls back to DuckDuckGo.
+pub fn import_profile_json(text: &str) -> Result<Profile, String> {
+    let mut profile: Profile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    profile.filter_lists = normalize_filter_lists(profile.filter_lists);
+    if !valid_search_template(&profile.settings.search_engine_url) {
+        profile.settings.search_engine_url = default_search();
+        profile.settings.search_preset = SearchEnginePreset::DuckDuckGo;
+    }
+    profile.settings.default_zoom_percent = clamp_zoom(profile.settings.default_zoom_percent);
+    Ok(profile)
+}
+
 /// Machine-local profile folder (`%LOCALAPPDATA%\rune-browser` on Windows).
 pub fn default_profile_dir() -> PathBuf {
     if let Some(dirs) = rune::dirs::AppDirs::new("rune-browser") {
@@ -460,6 +608,12 @@ mod tests {
                 startup_behavior: StartupBehavior::Homepage,
                 new_tab_behavior: NewTabBehavior::Homepage,
                 search_preset: SearchEnginePreset::Custom,
+                default_zoom_percent: 125,
+                font_size: FontSizeChoice::Large,
+                https_only: true,
+                block_popups: true,
+                filter_refresh_interval: FilterRefreshInterval::Daily,
+                downloads_dir: r"C:\Downloads\Rune".into(),
             },
             session: StoredSession {
                 active: 1,
@@ -502,6 +656,15 @@ mod tests {
             parsed.settings.search_preset,
             SearchEnginePreset::DuckDuckGo
         );
+        assert_eq!(parsed.settings.default_zoom_percent, 100);
+        assert_eq!(parsed.settings.font_size, FontSizeChoice::Medium);
+        assert!(!parsed.settings.https_only);
+        assert!(!parsed.settings.block_popups);
+        assert_eq!(
+            parsed.settings.filter_refresh_interval,
+            FilterRefreshInterval::Manual
+        );
+        assert!(parsed.settings.downloads_dir.is_empty());
         assert!(parsed.extensions.is_empty());
         let legacy_ext = r#"{"extensions":[{"id":"ext-1","name":"Hello","version":"1.0.0","install_path":"C:\\ext"}]}"#;
         let parsed_ext: Profile = serde_json::from_str(legacy_ext).expect("legacy extension");
@@ -530,6 +693,59 @@ mod tests {
         assert_eq!(
             SearchEnginePreset::from_template("https://search.example/?q={}"),
             SearchEnginePreset::Custom
+        );
+    }
+
+    #[test]
+    fn zoom_clamp_and_presets() {
+        assert_eq!(clamp_zoom(10), 50);
+        assert_eq!(clamp_zoom(100), 100);
+        assert_eq!(clamp_zoom(250), 200);
+        assert_eq!(zoom_from_index(0), 50);
+        assert_eq!(zoom_from_index(2), 100);
+        assert_eq!(zoom_index(125), 3);
+        assert_eq!(zoom_index(90), 2);
+        assert_eq!(FontSizeChoice::VerySmall.percent(), 80);
+        assert_eq!(FontSizeChoice::VeryLarge.percent(), 125);
+        assert_eq!(FilterRefreshInterval::Manual.hours(), None);
+        assert_eq!(FilterRefreshInterval::Daily.hours(), Some(24));
+        assert_eq!(FilterRefreshInterval::Weekly.hours(), Some(168));
+        assert_eq!(FilterRefreshInterval::Monthly.hours(), Some(720));
+    }
+
+    #[test]
+    fn export_import_roundtrip_and_rejects_invalid_json() {
+        let profile = Profile {
+            settings: StoredSettings {
+                homepage: "https://example.com".into(),
+                default_zoom_percent: 150,
+                https_only: true,
+                ..StoredSettings::default()
+            },
+            ..Profile::default()
+        };
+        let json = export_profile_json(&profile).expect("export");
+        let imported = import_profile_json(&json).expect("import");
+        assert_eq!(imported.settings.homepage, "https://example.com");
+        assert_eq!(imported.settings.default_zoom_percent, 150);
+        assert!(imported.settings.https_only);
+
+        assert!(import_profile_json("{not json").is_err());
+
+        let legacy = r#"{"settings":{"homepage":"https://legacy.example","search_engine_url":"https://duckduckgo.com/?q={}","adblock_enabled":true,"block_cosmetic":true}}"#;
+        let parsed = import_profile_json(legacy).expect("legacy import");
+        assert_eq!(parsed.settings.homepage, "https://legacy.example");
+        assert_eq!(parsed.settings.default_zoom_percent, 100);
+        assert_eq!(parsed.settings.font_size, FontSizeChoice::Medium);
+        assert!(!parsed.settings.https_only);
+        assert!(parsed.settings.downloads_dir.is_empty());
+
+        let bad_search = r#"{"settings":{"search_engine_url":"not-a-template"}}"#;
+        let parsed = import_profile_json(bad_search).expect("bad search");
+        assert_eq!(parsed.settings.search_engine_url, crate::DEFAULT_SEARCH);
+        assert_eq!(
+            parsed.settings.search_preset,
+            SearchEnginePreset::DuckDuckGo
         );
     }
 }

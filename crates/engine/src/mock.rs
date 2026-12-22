@@ -1,6 +1,7 @@
 //! In-memory engine for headless UI tests and non-Windows fallbacks.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use adblock::AdBlocker;
@@ -32,6 +33,11 @@ pub struct MockEngine {
     pub executed_scripts: Vec<(TabId, String)>,
     /// Context-menu entries received through [`EngineCommand::SetContextMenuItems`].
     pub context_menus: HashMap<TabId, Vec<ContextMenuEntry>>,
+    pub zoom_factor: f64,
+    pub font_size_percent: u16,
+    pub https_only: bool,
+    pub block_popups: bool,
+    pub download_dir: Option<PathBuf>,
 }
 
 impl Default for MockEngine {
@@ -51,6 +57,11 @@ impl MockEngine {
             commands: Vec::new(),
             executed_scripts: Vec::new(),
             context_menus: HashMap::new(),
+            zoom_factor: 1.0,
+            font_size_percent: 100,
+            https_only: false,
+            block_popups: false,
+            download_dir: None,
         }
     }
 
@@ -231,6 +242,46 @@ impl BrowserEngine for MockEngine {
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
+
+    fn set_zoom_factor(&mut self, factor: f64) {
+        self.zoom_factor = factor;
+    }
+
+    fn set_font_size_percent(&mut self, percent: u16) {
+        self.font_size_percent = percent;
+    }
+
+    fn set_https_only(&mut self, enabled: bool) {
+        self.https_only = enabled;
+    }
+
+    fn set_block_popups(&mut self, enabled: bool) {
+        self.block_popups = enabled;
+    }
+
+    fn set_download_dir(&mut self, dir: Option<PathBuf>) {
+        self.download_dir = dir;
+    }
+
+    fn zoom_factor(&self) -> f64 {
+        self.zoom_factor
+    }
+
+    fn font_size_percent(&self) -> u16 {
+        self.font_size_percent
+    }
+
+    fn https_only(&self) -> bool {
+        self.https_only
+    }
+
+    fn block_popups(&self) -> bool {
+        self.block_popups
+    }
+
+    fn download_dir(&self) -> Option<PathBuf> {
+        self.download_dir.clone()
+    }
 }
 
 fn title_for(url: &str) -> String {
@@ -314,5 +365,22 @@ mod tests {
             items: Vec::new(),
         });
         assert!(engine.context_menu_items(tab).is_empty());
+    }
+
+    #[test]
+    fn settings_setters_record_values() {
+        let mut engine = MockEngine::new();
+        engine.set_zoom_factor(1.25);
+        engine.set_font_size_percent(110);
+        engine.set_https_only(true);
+        engine.set_block_popups(true);
+        engine.set_download_dir(Some(PathBuf::from(r"C:\Downloads")));
+        assert_eq!(engine.zoom_factor(), 1.25);
+        assert_eq!(engine.font_size_percent(), 110);
+        assert!(engine.https_only());
+        assert!(engine.block_popups());
+        assert_eq!(engine.download_dir(), Some(PathBuf::from(r"C:\Downloads")));
+        engine.set_download_dir(None);
+        assert!(engine.download_dir().is_none());
     }
 }
