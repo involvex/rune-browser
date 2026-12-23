@@ -7,7 +7,9 @@ use std::sync::Arc;
 use adblock::AdBlocker;
 use rune::{NativeView, Waker};
 
-use crate::{BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, TabId};
+use crate::{
+    BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, TabId, TrackingPreventionLevel,
+};
 
 #[derive(Default)]
 struct MockTab {
@@ -39,6 +41,7 @@ pub struct MockEngine {
     pub block_popups: bool,
     pub download_dir: Option<PathBuf>,
     pub ask_download_save_as: bool,
+    pub tracking_prevention_level: TrackingPreventionLevel,
 }
 
 impl Default for MockEngine {
@@ -64,6 +67,7 @@ impl MockEngine {
             block_popups: false,
             download_dir: None,
             ask_download_save_as: false,
+            tracking_prevention_level: TrackingPreventionLevel::Balanced,
         }
     }
 
@@ -269,6 +273,10 @@ impl BrowserEngine for MockEngine {
         self.ask_download_save_as = enabled;
     }
 
+    fn set_tracking_prevention_level(&mut self, level: TrackingPreventionLevel) {
+        self.tracking_prevention_level = level;
+    }
+
     fn zoom_factor(&self) -> f64 {
         self.zoom_factor
     }
@@ -291,6 +299,10 @@ impl BrowserEngine for MockEngine {
 
     fn ask_download_save_as(&self) -> bool {
         self.ask_download_save_as
+    }
+
+    fn tracking_prevention_level(&self) -> TrackingPreventionLevel {
+        self.tracking_prevention_level
     }
 }
 
@@ -386,15 +398,25 @@ mod tests {
         engine.set_block_popups(true);
         engine.set_download_dir(Some(PathBuf::from(r"C:\Downloads")));
         engine.set_ask_download_save_as(true);
+        engine.set_tracking_prevention_level(TrackingPreventionLevel::Strict);
         assert_eq!(engine.zoom_factor(), 1.25);
         assert_eq!(engine.font_size_percent(), 110);
         assert!(engine.https_only());
         assert!(engine.block_popups());
         assert_eq!(engine.download_dir(), Some(PathBuf::from(r"C:\Downloads")));
         assert!(engine.ask_download_save_as());
+        assert_eq!(
+            engine.tracking_prevention_level(),
+            TrackingPreventionLevel::Strict
+        );
         engine.set_download_dir(None);
         engine.set_ask_download_save_as(false);
+        engine.set_tracking_prevention_level(TrackingPreventionLevel::Balanced);
         assert!(engine.download_dir().is_none());
         assert!(!engine.ask_download_save_as());
+        assert_eq!(
+            engine.tracking_prevention_level(),
+            TrackingPreventionLevel::Balanced
+        );
     }
 }
