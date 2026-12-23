@@ -24,6 +24,16 @@ pub use mock::MockEngine;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TabId(pub u64);
 
+/// WebView2 tracking-prevention level. Default Balanced matches the runtime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrackingPreventionLevel {
+    None,
+    Basic,
+    #[default]
+    Balanced,
+    Strict,
+}
+
 /// Resource kinds reported by the engine (mapped onto adblock-rust types).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResourceKind {
@@ -187,6 +197,7 @@ pub trait BrowserEngine {
     fn set_block_popups(&mut self, _enabled: bool) {}
     fn set_download_dir(&mut self, _dir: Option<PathBuf>) {}
     fn set_ask_download_save_as(&mut self, _enabled: bool) {}
+    fn set_tracking_prevention_level(&mut self, _level: TrackingPreventionLevel) {}
     fn zoom_factor(&self) -> f64 {
         1.0
     }
@@ -204,6 +215,9 @@ pub trait BrowserEngine {
     }
     fn ask_download_save_as(&self) -> bool {
         false
+    }
+    fn tracking_prevention_level(&self) -> TrackingPreventionLevel {
+        TrackingPreventionLevel::Balanced
     }
 }
 

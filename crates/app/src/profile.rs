@@ -296,6 +296,48 @@ impl FilterRefreshInterval {
     }
 }
 
+/// WebView2 tracking-prevention level. Default Balanced matches the runtime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackingPreventionLevel {
+    None,
+    Basic,
+    #[default]
+    Balanced,
+    Strict,
+}
+
+impl TrackingPreventionLevel {
+    pub const LABELS: [&'static str; 4] = ["None", "Basic", "Balanced", "Strict"];
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            0 => Self::None,
+            1 => Self::Basic,
+            3 => Self::Strict,
+            _ => Self::Balanced,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Basic => 1,
+            Self::Balanced => 2,
+            Self::Strict => 3,
+        }
+    }
+
+    pub fn to_engine(self) -> engine::TrackingPreventionLevel {
+        match self {
+            Self::None => engine::TrackingPreventionLevel::None,
+            Self::Basic => engine::TrackingPreventionLevel::Basic,
+            Self::Balanced => engine::TrackingPreventionLevel::Balanced,
+            Self::Strict => engine::TrackingPreventionLevel::Strict,
+        }
+    }
+}
+
 /// `{}` query template that `normalize_input` can apply.
 pub fn valid_search_template(template: &str) -> bool {
     let template = template.trim();
@@ -340,6 +382,8 @@ pub struct StoredSettings {
     pub downloads_dir: String,
     #[serde(default)]
     pub ask_download_save_as: bool,
+    #[serde(default)]
+    pub tracking_prevention_level: TrackingPreventionLevel,
 }
 
 impl Default for StoredSettings {
@@ -361,6 +405,7 @@ impl Default for StoredSettings {
             filter_refresh_interval: FilterRefreshInterval::Manual,
             downloads_dir: String::new(),
             ask_download_save_as: false,
+            tracking_prevention_level: TrackingPreventionLevel::Balanced,
         }
     }
 }
@@ -618,6 +663,7 @@ mod tests {
                 filter_refresh_interval: FilterRefreshInterval::Daily,
                 downloads_dir: r"C:\Downloads\Rune".into(),
                 ask_download_save_as: true,
+                tracking_prevention_level: TrackingPreventionLevel::Strict,
             },
             session: StoredSession {
                 active: 1,
@@ -670,6 +716,10 @@ mod tests {
         );
         assert!(parsed.settings.downloads_dir.is_empty());
         assert!(!parsed.settings.ask_download_save_as);
+        assert_eq!(
+            parsed.settings.tracking_prevention_level,
+            TrackingPreventionLevel::Balanced
+        );
         assert!(parsed.extensions.is_empty());
         let legacy_ext = r#"{"extensions":[{"id":"ext-1","name":"Hello","version":"1.0.0","install_path":"C:\\ext"}]}"#;
         let parsed_ext: Profile = serde_json::from_str(legacy_ext).expect("legacy extension");
@@ -716,6 +766,19 @@ mod tests {
         assert_eq!(FilterRefreshInterval::Daily.hours(), Some(24));
         assert_eq!(FilterRefreshInterval::Weekly.hours(), Some(168));
         assert_eq!(FilterRefreshInterval::Monthly.hours(), Some(720));
+        assert_eq!(
+            TrackingPreventionLevel::from_index(0),
+            TrackingPreventionLevel::None
+        );
+        assert_eq!(
+            TrackingPreventionLevel::from_index(2),
+            TrackingPreventionLevel::Balanced
+        );
+        assert_eq!(TrackingPreventionLevel::Strict.index(), 3);
+        assert_eq!(
+            TrackingPreventionLevel::default(),
+            TrackingPreventionLevel::Balanced
+        );
     }
 
     #[test]
@@ -745,6 +808,10 @@ mod tests {
         assert!(!parsed.settings.https_only);
         assert!(parsed.settings.downloads_dir.is_empty());
         assert!(!parsed.settings.ask_download_save_as);
+        assert_eq!(
+            parsed.settings.tracking_prevention_level,
+            TrackingPreventionLevel::Balanced
+        );
 
         let bad_search = r#"{"settings":{"search_engine_url":"not-a-template"}}"#;
         let parsed = import_profile_json(bad_search).expect("bad search");
