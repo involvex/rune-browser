@@ -212,6 +212,8 @@ pub struct State {
     pub default_browser_error: Option<String>,
     default_browser_open: Option<fn() -> Result<(), String>>,
     default_browser_refresh: Option<fn() -> DefaultBrowserStatus>,
+    launch_handoff: Option<Receiver<Option<String>>>,
+    launch_watch_start: Option<Box<dyn FnOnce(Waker) + Send>>,
 }
 
 impl Default for State {
@@ -276,6 +278,8 @@ impl State {
             default_browser_error: None,
             default_browser_open: None,
             default_browser_refresh: None,
+            launch_handoff: None,
+            launch_watch_start: None,
         };
         state.settings.adblock_enabled = state.adblocker.enabled();
         state.settings.block_cosmetic = state.adblocker.cosmetic_enabled();
@@ -315,6 +319,16 @@ impl State {
         self.focus_active();
         self.pane = SidebarPane::None;
         self.persist_if_changed();
+    }
+
+    /// Receive URLs handed off by a later desktop process.
+    pub fn attach_launch_handoff(&mut self, rx: Receiver<Option<String>>) {
+        self.launch_handoff = Some(rx);
+    }
+
+    /// Start the desktop handoff watcher once the UI waker exists.
+    pub fn attach_launch_watch(&mut self, start: Box<dyn FnOnce(Waker) + Send>) {
+        self.launch_watch_start = Some(start);
     }
 
     /// Open a URL from the process command line after session restore.
@@ -1267,6 +1281,43 @@ impl State {
         }
     }
 
+    fn poll_launch_handoff(&mut self) -> bool {
+        let mut incoming = Vec::new();
+        let mut disconnected = false;
+        if let Some(rx) = self.launch_handoff.as_ref() {
+            loop {
+                match rx.try_recv() {
+                    Ok(item) => incoming.push(item),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            return false;
+        }
+        if disconnected {
+            self.launch_handoff = None;
+        }
+        let mut opened = false;
+        for item in incoming {
+            match item {
+                Some(url) => {
+                    if let Some(normalized) = launch_url_from_arg(&url) {
+                        self.open_launch_url(normalized);
+                        opened = true;
+                    }
+                }
+                None => {
+                    opened = true;
+                }
+            }
+        }
+        opened
+    }
+
     fn poll_filter_refresh(&mut self) -> bool {
         let Some(rx) = self.filter_refresh.as_ref() else {
             return self.filter_refreshing;
@@ -2106,7 +2157,10 @@ fn encode_query(value: &str) -> String {
 }
 
 fn setup(s: &mut State, waker: Waker) {
-    s.engine.set_waker(waker);
+    s.engine.set_waker(waker.clone());
+    if let Some(start) = s.launch_watch_start.take() {
+        start(waker);
+    }
     s.engine.set_adblocker(s.adblocker.clone());
     s.push_engine_settings();
     s.sync_engine();
@@ -2121,9 +2175,10 @@ fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
         s.apply_events(events);
     }
     let lists_updated = s.poll_filter_refresh();
+    let handed_off = s.poll_launch_handoff();
     s.maybe_auto_refresh_filters();
     s.persist_if_changed();
-    pending || had_events || lists_updated
+    pending || had_events || lists_updated || handed_off
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -2332,6 +2387,25 @@ mod tests {
             state.active_tab().map(|tab| tab.url.as_str()),
             Some("https://launch.example/two")
         );
+    }
+
+    #[test]
+    fn launch_handoff_opens_http_urls_and_ignores_other_payloads() {
+        let mut state = State::default();
+        let (tx, rx) = mpsc::channel();
+        state.attach_launch_handoff(rx);
+        tx.send(Some("https://handoff.example/one".into()))
+            .expect("send url");
+        tx.send(Some("javascript:alert(1)".into()))
+            .expect("send rejected");
+        tx.send(None).expect("send ping");
+        assert!(state.poll_launch_handoff());
+        assert_eq!(
+            state.active_tab().map(|tab| tab.url.as_str()),
+            Some("https://handoff.example/one")
+        );
+        assert_eq!(state.tabs.len(), 1);
+        assert!(!state.poll_launch_handoff());
     }
 
     fn mock_open_default_apps() -> Result<(), String> {
