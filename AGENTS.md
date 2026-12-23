@@ -41,7 +41,7 @@
 
 ## Current work
 
-- See `ROADMAP.md`. Clear cookies / browsing data shipped (Settings Data two-step Clear cookies and Clear browsing data). Remainder in `## Later`: single-instance URL handoff. Third-party cookie spike is no-go on `webview2-com` 0.39.1 (CRUD-only CookieManager, no third-party policy). Android spike remains no-go: `NativeView` is an unbacked stub on the current pin and on current Rune `dev` (`e03219e`, re-checked 2026-12-23). Extensions are a first-party Rune API, not Chrome MV2/MV3 — the loader only translates `manifest.json` `content_scripts`, with no `chrome.*` shim.
+- See `ROADMAP.md`. Single-instance URL handoff shipped. Remainder in `## Later`: Android spike/APK (gated) and share drafts. Third-party cookie spike is no-go on `webview2-com` 0.39.1 (CRUD-only CookieManager, no third-party policy). Android spike remains no-go: `NativeView` is an unbacked stub on the current pin and on current Rune `dev` (`e03219e`, re-checked 2026-12-23). Extensions are a first-party Rune API, not Chrome MV2/MV3 — the loader only translates `manifest.json` `content_scripts`, with no `chrome.*` shim.
 
 ## Skills
 
@@ -54,7 +54,7 @@
 ## Learned workspace facts
 
 - WebView2 runtime is the Windows page engine; HTML5 `<video>`, MSE, and element fullscreen go through that control.
-- The desktop profile lives in `profile.json` under the Rune app-state dir (`%LOCALAPPDATA%\rune-browser` on Windows). Headless `State::default()` stays in-memory unless `enable_persistence` is called. New `StoredSettings` fields need serde defaults and a legacy-load test.
+- The desktop profile lives in `profile.json` under the Rune app-state dir (`%LOCALAPPDATA%\rune-browser` on Windows). Headless `State::default()` stays in-memory unless `enable_persistence` is called. New `StoredSettings` fields need serde defaults and a legacy-load test. The desktop binary holds `instance.lock` in that folder; a later process writes `handoff/*.url` and exits so the running window can open the URL.
 - Filter lists cache under `%LOCALAPPDATA%\rune-browser\adblock`. Desktop calls `enable_filter_lists`; headless tests do not download lists.
 - Theme is `system`, `light`, or `dark` on `settings.theme` in `profile.json`. `system` follows the OS; missing values stay `system`. Startup is `restore_tabs` or `homepage`; new-tab is `new_tab_page` or `homepage`; `search_preset` is `duckduckgo`, `google`, `bing`, `brave`, or `custom`. Legacy profiles keep restore-tabs / new-tab-page / DuckDuckGo defaults.
 - On Rune `668869001c7c` and current `dev` (`e03219e`, re-checked 2026-12-23), Android `NativeView` is an unbacked stub (`in_window` is false). Upstream closed Android `NativeView` hosting as not planned ([#9577](https://github.com/anomalyco/rune/issues/9577)). Do not start an Android WebView backend until a pin hosts child Views. Packaging is `rune android build --release --abi arm64-v8a`.
