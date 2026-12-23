@@ -42,6 +42,8 @@ pub struct MockEngine {
     pub download_dir: Option<PathBuf>,
     pub ask_download_save_as: bool,
     pub tracking_prevention_level: TrackingPreventionLevel,
+    pub cookies_cleared: u32,
+    pub browsing_data_cleared: u32,
 }
 
 impl Default for MockEngine {
@@ -68,6 +70,8 @@ impl MockEngine {
             download_dir: None,
             ask_download_save_as: false,
             tracking_prevention_level: TrackingPreventionLevel::Balanced,
+            cookies_cleared: 0,
+            browsing_data_cleared: 0,
         }
     }
 
@@ -277,6 +281,15 @@ impl BrowserEngine for MockEngine {
         self.tracking_prevention_level = level;
     }
 
+    fn clear_cookies(&mut self) {
+        self.cookies_cleared = self.cookies_cleared.saturating_add(1);
+    }
+
+    fn clear_browsing_data(&mut self) {
+        self.browsing_data_cleared = self.browsing_data_cleared.saturating_add(1);
+        self.cookies_cleared = self.cookies_cleared.saturating_add(1);
+    }
+
     fn zoom_factor(&self) -> f64 {
         self.zoom_factor
     }
@@ -303,6 +316,14 @@ impl BrowserEngine for MockEngine {
 
     fn tracking_prevention_level(&self) -> TrackingPreventionLevel {
         self.tracking_prevention_level
+    }
+
+    fn cookies_cleared(&self) -> u32 {
+        self.cookies_cleared
+    }
+
+    fn browsing_data_cleared(&self) -> u32 {
+        self.browsing_data_cleared
     }
 }
 
@@ -418,5 +439,9 @@ mod tests {
             engine.tracking_prevention_level(),
             TrackingPreventionLevel::Balanced
         );
+        engine.clear_cookies();
+        engine.clear_browsing_data();
+        assert_eq!(engine.cookies_cleared(), 2);
+        assert_eq!(engine.browsing_data_cleared(), 1);
     }
 }
