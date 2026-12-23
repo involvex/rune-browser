@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Docs
+- docs(android): re-check NativeView still unbacked on Rune dev e03219e
+
 ## [0.1.3] - 2026-12-23
 
 ### Features
