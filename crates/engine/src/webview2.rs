@@ -13,22 +13,29 @@ use adblock::AdBlocker;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{NativeView, Waker};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL,
-    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
-    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_BROWSING_DATA_KINDS, COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE,
+    COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE, COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY,
+    COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES, COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
+    COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY,
+    COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
+    COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE,
+    COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
-    ICoreWebView2, ICoreWebView2_4, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2Controller,
-    ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment, ICoreWebView2Environment9,
+    ICoreWebView2, ICoreWebView2_2, ICoreWebView2_4, ICoreWebView2_11, ICoreWebView2_13,
+    ICoreWebView2Controller, ICoreWebView2CookieManager, ICoreWebView2DownloadStartingEventArgs,
+    ICoreWebView2Environment, ICoreWebView2Environment9, ICoreWebView2Profile2,
     ICoreWebView2Profile3,
 };
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
-    ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, ClearBrowsingDataCompletedHandler,
+    CoTaskMemPWSTR, ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     CustomItemSelectedEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
     ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
@@ -70,6 +77,10 @@ struct Shared {
     download_dir: RefCell<Option<PathBuf>>,
     ask_download_save_as: RefCell<bool>,
     tracking_prevention_level: RefCell<TrackingPreventionLevel>,
+    pending_clear_cookies: RefCell<bool>,
+    pending_clear_browsing_data: RefCell<bool>,
+    cookies_cleared: RefCell<u32>,
+    browsing_data_cleared: RefCell<u32>,
 }
 
 impl Shared {
@@ -140,6 +151,10 @@ impl WebView2Engine {
                 download_dir: RefCell::new(None),
                 ask_download_save_as: RefCell::new(false),
                 tracking_prevention_level: RefCell::new(TrackingPreventionLevel::Balanced),
+                pending_clear_cookies: RefCell::new(false),
+                pending_clear_browsing_data: RefCell::new(false),
+                cookies_cleared: RefCell::new(0),
+                browsing_data_cleared: RefCell::new(0),
             }),
             pending_create: Vec::new(),
         })
@@ -270,6 +285,7 @@ impl WebView2Engine {
             }
             apply_zoom(&controller, *self.shared.zoom_factor.borrow());
             apply_tracking_prevention(&webview, *self.shared.tracking_prevention_level.borrow());
+            apply_pending_data_clears(&webview, &self.shared);
             live.controller = Some(controller);
             live.webview = Some(webview.clone());
             if let Some(url) = live.pending_url.take() {
@@ -755,6 +771,28 @@ impl BrowserEngine for WebView2Engine {
         }
     }
 
+    fn clear_cookies(&mut self) {
+        bump_count(&self.shared.cookies_cleared);
+        if let Some(webview) = self.first_webview() {
+            apply_clear_cookies(&webview);
+            *self.shared.pending_clear_cookies.borrow_mut() = false;
+        } else {
+            *self.shared.pending_clear_cookies.borrow_mut() = true;
+        }
+    }
+
+    fn clear_browsing_data(&mut self) {
+        bump_count(&self.shared.browsing_data_cleared);
+        bump_count(&self.shared.cookies_cleared);
+        if let Some(webview) = self.first_webview() {
+            apply_clear_browsing_data(&webview);
+            *self.shared.pending_clear_cookies.borrow_mut() = false;
+            *self.shared.pending_clear_browsing_data.borrow_mut() = false;
+        } else {
+            *self.shared.pending_clear_browsing_data.borrow_mut() = true;
+        }
+    }
+
     fn zoom_factor(&self) -> f64 {
         *self.shared.zoom_factor.borrow()
     }
@@ -782,11 +820,23 @@ impl BrowserEngine for WebView2Engine {
     fn tracking_prevention_level(&self) -> TrackingPreventionLevel {
         *self.shared.tracking_prevention_level.borrow()
     }
+
+    fn cookies_cleared(&self) -> u32 {
+        *self.shared.cookies_cleared.borrow()
+    }
+
+    fn browsing_data_cleared(&self) -> u32 {
+        *self.shared.browsing_data_cleared.borrow()
+    }
 }
 
 impl WebView2Engine {
     fn webview(&self, tab: TabId) -> Option<ICoreWebView2> {
         self.tabs.get(&tab).and_then(|t| t.webview.clone())
+    }
+
+    fn first_webview(&self) -> Option<ICoreWebView2> {
+        self.tabs.values().find_map(|live| live.webview.clone())
     }
 }
 
@@ -899,6 +949,90 @@ fn apply_tracking_prevention(webview: &ICoreWebView2, level: TrackingPreventionL
         {
             // Tracking prevention stays at the runtime default if this call fails.
         }
+    }
+}
+
+fn browsing_data_kinds() -> COREWEBVIEW2_BROWSING_DATA_KINDS {
+    COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY
+        | COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS
+}
+
+fn cookie_manager(webview: &ICoreWebView2) -> Option<ICoreWebView2CookieManager> {
+    let webview2 = webview.clone().cast::<ICoreWebView2_2>().ok()?;
+    // SAFETY: `webview2` is a live ICoreWebView2_2 on the UI thread.
+    unsafe { webview2.CookieManager().ok() }
+}
+
+fn delete_all_cookies(webview: &ICoreWebView2) {
+    let Some(manager) = cookie_manager(webview) else {
+        return;
+    };
+    // SAFETY: `manager` is the live CookieManager for this profile on the UI thread.
+    unsafe {
+        if manager.DeleteAllCookies().is_err() {
+            // Cookies stay until a later clear if this call fails.
+        }
+    }
+}
+
+fn profile2(webview: &ICoreWebView2) -> Option<ICoreWebView2Profile2> {
+    let webview13 = webview.clone().cast::<ICoreWebView2_13>().ok()?;
+    // SAFETY: `webview13` is a live ICoreWebView2_13 on the UI thread.
+    let profile = unsafe { webview13.Profile().ok()? };
+    profile.cast::<ICoreWebView2Profile2>().ok()
+}
+
+fn clear_browsing_data_kinds(webview: &ICoreWebView2, kinds: COREWEBVIEW2_BROWSING_DATA_KINDS) {
+    let Some(profile2) = profile2(webview) else {
+        return;
+    };
+    // SAFETY: `profile2` is a live ICoreWebView2Profile2 on the UI thread. The
+    // completed handler is owned by WebView2 until the clear finishes.
+    unsafe {
+        if profile2
+            .ClearBrowsingData(
+                kinds,
+                &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))),
+            )
+            .is_err()
+        {
+            // Browsing data stays until a later clear if this call fails.
+        }
+    }
+}
+
+fn apply_clear_cookies(webview: &ICoreWebView2) {
+    delete_all_cookies(webview);
+    clear_browsing_data_kinds(webview, COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES);
+}
+
+fn apply_clear_browsing_data(webview: &ICoreWebView2) {
+    delete_all_cookies(webview);
+    clear_browsing_data_kinds(webview, browsing_data_kinds());
+}
+
+fn bump_count(counter: &RefCell<u32>) {
+    let mut count = counter.borrow_mut();
+    *count = count.saturating_add(1);
+}
+
+fn apply_pending_data_clears(webview: &ICoreWebView2, shared: &Shared) {
+    if *shared.pending_clear_browsing_data.borrow() {
+        apply_clear_browsing_data(webview);
+        *shared.pending_clear_browsing_data.borrow_mut() = false;
+        *shared.pending_clear_cookies.borrow_mut() = false;
+        return;
+    }
+    if *shared.pending_clear_cookies.borrow() {
+        apply_clear_cookies(webview);
+        *shared.pending_clear_cookies.borrow_mut() = false;
     }
 }
 

@@ -80,6 +80,8 @@ pub enum SettingsSection {
 pub enum SettingsAction {
     ClearHistory,
     ClearBookmarks,
+    ClearCookies,
+    ClearBrowsingData,
     ResetSettings,
     ImportProfile,
 }
@@ -903,6 +905,20 @@ impl State {
         self.persist_if_changed();
     }
 
+    pub fn clear_cookies(&mut self) {
+        self.engine.clear_cookies();
+        self.settings_profile_error = None;
+        self.settings_profile_status =
+            Some("Cookies cleared, including first-party cookies. Sites may sign you out.".into());
+    }
+
+    pub fn clear_browsing_data(&mut self) {
+        self.engine.clear_browsing_data();
+        self.settings_profile_error = None;
+        self.settings_profile_status =
+            Some("Browsing data cleared, including cookies, cache, and site storage.".into());
+    }
+
     pub fn reset_settings(&mut self) {
         let defaults = profile::StoredSettings::default();
         self.settings.homepage = TextEdit::new(defaults.homepage);
@@ -955,6 +971,8 @@ impl State {
         match action {
             SettingsAction::ClearHistory => self.clear_history(),
             SettingsAction::ClearBookmarks => self.clear_bookmarks(),
+            SettingsAction::ClearCookies => self.clear_cookies(),
+            SettingsAction::ClearBrowsingData => self.clear_browsing_data(),
             SettingsAction::ResetSettings => self.reset_settings(),
             SettingsAction::ImportProfile => self.import_profile_from_path(),
         }
@@ -2646,6 +2664,10 @@ mod tests {
         assert_eq!(rt.state.settings_section, SettingsSection::Data);
         assert!(rt.find("settings-clear-history").is_some());
         assert!(rt.find("settings-clear-bookmarks").is_some());
+        assert!(rt.find("settings-clear-cookies").is_some());
+        assert!(rt.find("settings-clear-cookies-note").is_some());
+        assert!(rt.find("settings-clear-browsing-data").is_some());
+        assert!(rt.find("settings-clear-browsing-data-note").is_some());
         assert!(rt.find("settings-reset").is_some());
         assert!(rt.find("settings-export-path").is_some());
         assert!(rt.find("settings-export").is_some());
@@ -2751,6 +2773,37 @@ mod tests {
         assert_eq!(state.history.len(), 1);
         assert_eq!(state.bookmarks.len(), 1);
         assert_eq!(state.filter_lists.len(), 3);
+        assert_eq!(state.engine.cookies_cleared(), 0);
+        assert_eq!(state.engine.browsing_data_cleared(), 0);
+
+        state.pane = SidebarPane::Settings;
+        state.set_settings_section(SettingsSection::Data);
+        state.request_settings_action(SettingsAction::ClearCookies);
+        assert_eq!(state.settings_confirm, Some(SettingsAction::ClearCookies));
+        assert_eq!(state.engine.cookies_cleared(), 0);
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-confirm-cancel").is_some());
+        let mut state = rt.state;
+        state.request_settings_action(SettingsAction::ClearCookies);
+        assert!(state.settings_confirm.is_none());
+        assert_eq!(state.engine.cookies_cleared(), 1);
+        assert_eq!(
+            state.settings_profile_status.as_deref(),
+            Some("Cookies cleared, including first-party cookies. Sites may sign you out.")
+        );
+
+        state.request_settings_action(SettingsAction::ClearBrowsingData);
+        state.cancel_settings_action();
+        assert_eq!(state.engine.browsing_data_cleared(), 0);
+        state.request_settings_action(SettingsAction::ClearBrowsingData);
+        state.request_settings_action(SettingsAction::ClearBrowsingData);
+        assert_eq!(state.engine.browsing_data_cleared(), 1);
+        assert_eq!(state.engine.cookies_cleared(), 2);
+        assert_eq!(
+            state.settings_profile_status.as_deref(),
+            Some("Browsing data cleared, including cookies, cache, and site storage.")
+        );
     }
 
     #[test]
