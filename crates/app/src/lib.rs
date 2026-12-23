@@ -80,6 +80,8 @@ pub enum SettingsSection {
 pub enum SettingsAction {
     ClearHistory,
     ClearBookmarks,
+    ClearCookies,
+    ClearBrowsingData,
     ResetSettings,
     ImportProfile,
 }
@@ -732,9 +734,7 @@ impl State {
         self.engine
             .set_ask_download_save_as(self.settings.ask_download_save_as);
         self.engine
-            .set_tracking_prevention_level(engine_tracking_level(
-                self.settings.tracking_prevention_level,
-            ));
+            .set_tracking_prevention_level(self.settings.tracking_prevention_level.to_engine());
     }
 
     pub fn set_settings_section(&mut self, section: SettingsSection) {
@@ -905,6 +905,20 @@ impl State {
         self.persist_if_changed();
     }
 
+    pub fn clear_cookies(&mut self) {
+        self.engine.clear_cookies();
+        self.settings_profile_error = None;
+        self.settings_profile_status =
+            Some("Cookies cleared, including first-party cookies. Sites may sign you out.".into());
+    }
+
+    pub fn clear_browsing_data(&mut self) {
+        self.engine.clear_browsing_data();
+        self.settings_profile_error = None;
+        self.settings_profile_status =
+            Some("Browsing data cleared, including cookies, cache, and site storage.".into());
+    }
+
     pub fn reset_settings(&mut self) {
         let defaults = profile::StoredSettings::default();
         self.settings.homepage = TextEdit::new(defaults.homepage);
@@ -957,6 +971,8 @@ impl State {
         match action {
             SettingsAction::ClearHistory => self.clear_history(),
             SettingsAction::ClearBookmarks => self.clear_bookmarks(),
+            SettingsAction::ClearCookies => self.clear_cookies(),
+            SettingsAction::ClearBrowsingData => self.clear_browsing_data(),
             SettingsAction::ResetSettings => self.reset_settings(),
             SettingsAction::ImportProfile => self.import_profile_from_path(),
         }
@@ -2060,17 +2076,6 @@ pub fn upgrade_to_https(url: &str, enabled: bool) -> String {
     format!("https://{}", &trimmed[7..])
 }
 
-fn engine_tracking_level(
-    level: profile::TrackingPreventionLevel,
-) -> engine::TrackingPreventionLevel {
-    match level {
-        profile::TrackingPreventionLevel::None => engine::TrackingPreventionLevel::None,
-        profile::TrackingPreventionLevel::Basic => engine::TrackingPreventionLevel::Basic,
-        profile::TrackingPreventionLevel::Balanced => engine::TrackingPreventionLevel::Balanced,
-        profile::TrackingPreventionLevel::Strict => engine::TrackingPreventionLevel::Strict,
-    }
-}
-
 /// Whether enabled filter lists should refresh. Manual (`None`) is never due.
 pub fn filter_refresh_due(
     interval_hours: Option<u64>,
@@ -2659,6 +2664,10 @@ mod tests {
         assert_eq!(rt.state.settings_section, SettingsSection::Data);
         assert!(rt.find("settings-clear-history").is_some());
         assert!(rt.find("settings-clear-bookmarks").is_some());
+        assert!(rt.find("settings-clear-cookies").is_some());
+        assert!(rt.find("settings-clear-cookies-note").is_some());
+        assert!(rt.find("settings-clear-browsing-data").is_some());
+        assert!(rt.find("settings-clear-browsing-data-note").is_some());
         assert!(rt.find("settings-reset").is_some());
         assert!(rt.find("settings-export-path").is_some());
         assert!(rt.find("settings-export").is_some());
@@ -2764,6 +2773,37 @@ mod tests {
         assert_eq!(state.history.len(), 1);
         assert_eq!(state.bookmarks.len(), 1);
         assert_eq!(state.filter_lists.len(), 3);
+        assert_eq!(state.engine.cookies_cleared(), 0);
+        assert_eq!(state.engine.browsing_data_cleared(), 0);
+
+        state.pane = SidebarPane::Settings;
+        state.set_settings_section(SettingsSection::Data);
+        state.request_settings_action(SettingsAction::ClearCookies);
+        assert_eq!(state.settings_confirm, Some(SettingsAction::ClearCookies));
+        assert_eq!(state.engine.cookies_cleared(), 0);
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("settings-confirm-cancel").is_some());
+        let mut state = rt.state;
+        state.request_settings_action(SettingsAction::ClearCookies);
+        assert!(state.settings_confirm.is_none());
+        assert_eq!(state.engine.cookies_cleared(), 1);
+        assert_eq!(
+            state.settings_profile_status.as_deref(),
+            Some("Cookies cleared, including first-party cookies. Sites may sign you out.")
+        );
+
+        state.request_settings_action(SettingsAction::ClearBrowsingData);
+        state.cancel_settings_action();
+        assert_eq!(state.engine.browsing_data_cleared(), 0);
+        state.request_settings_action(SettingsAction::ClearBrowsingData);
+        state.request_settings_action(SettingsAction::ClearBrowsingData);
+        assert_eq!(state.engine.browsing_data_cleared(), 1);
+        assert_eq!(state.engine.cookies_cleared(), 2);
+        assert_eq!(
+            state.settings_profile_status.as_deref(),
+            Some("Browsing data cleared, including cookies, cache, and site storage.")
+        );
     }
 
     #[test]
@@ -3484,11 +3524,11 @@ mod tests {
         state.set_font_size(profile::FontSizeChoice::Large);
         state.set_https_only(true);
         state.set_block_popups(true);
-        state.set_tracking_prevention_level(profile::TrackingPreventionLevel::Strict);
         state.set_filter_refresh_interval(profile::FilterRefreshInterval::Weekly);
         state.settings.downloads_dir = TextEdit::new(r"C:\Downloads\Rune");
         state.commit_downloads_dir();
         state.set_ask_download_save_as(true);
+        state.set_tracking_prevention_level(profile::TrackingPreventionLevel::Strict);
         assert_eq!(state.engine.zoom_factor(), 1.25);
         assert_eq!(state.engine.font_size_percent(), 110);
         assert!(state.engine.https_only());
@@ -3524,6 +3564,13 @@ mod tests {
         assert!(restored.settings.https_only);
         assert!(restored.settings.block_popups);
         assert_eq!(
+            restored.settings.filter_refresh_interval,
+            profile::FilterRefreshInterval::Weekly
+        );
+        assert_eq!(restored.settings.downloads_dir.text, r"C:\Downloads\Rune");
+        assert!(restored.settings.ask_download_save_as);
+        assert!(restored.engine.ask_download_save_as());
+        assert_eq!(
             restored.settings.tracking_prevention_level,
             profile::TrackingPreventionLevel::Strict
         );
@@ -3531,13 +3578,6 @@ mod tests {
             restored.engine.tracking_prevention_level(),
             engine::TrackingPreventionLevel::Strict
         );
-        assert_eq!(
-            restored.settings.filter_refresh_interval,
-            profile::FilterRefreshInterval::Weekly
-        );
-        assert_eq!(restored.settings.downloads_dir.text, r"C:\Downloads\Rune");
-        assert!(restored.settings.ask_download_save_as);
-        assert!(restored.engine.ask_download_save_as());
         assert_eq!(restored.engine.zoom_factor(), 1.25);
         let _ = std::fs::remove_dir_all(&dir);
     }

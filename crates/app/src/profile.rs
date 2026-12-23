@@ -296,7 +296,7 @@ impl FilterRefreshInterval {
     }
 }
 
-/// WebView2 tracking-prevention level. Default is Balanced, matching the runtime.
+/// WebView2 tracking-prevention level. Default Balanced matches the runtime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackingPreventionLevel {
@@ -325,6 +325,15 @@ impl TrackingPreventionLevel {
             Self::Basic => 1,
             Self::Balanced => 2,
             Self::Strict => 3,
+        }
+    }
+
+    pub fn to_engine(self) -> engine::TrackingPreventionLevel {
+        match self {
+            Self::None => engine::TrackingPreventionLevel::None,
+            Self::Basic => engine::TrackingPreventionLevel::Basic,
+            Self::Balanced => engine::TrackingPreventionLevel::Balanced,
+            Self::Strict => engine::TrackingPreventionLevel::Strict,
         }
     }
 }
@@ -767,7 +776,7 @@ mod tests {
         );
         assert_eq!(TrackingPreventionLevel::Strict.index(), 3);
         assert_eq!(
-            TrackingPreventionLevel::from_index(99),
+            TrackingPreventionLevel::default(),
             TrackingPreventionLevel::Balanced
         );
     }

@@ -362,11 +362,9 @@ fn privacy_section(s: &State, k: &Kit) -> El {
             .build(k),
         )
         .child(
-            text("Restricts classified trackers. This is not a third-party cookie switch. None turns tracking prevention off and does not speed up the runtime. Balanced is the WebView2 default.")
+            text("Restricts classified trackers. This is not a third-party-cookie block. Default Balanced matches WebView2.")
                 .font(FONT_UI)
-                .color(k.c.text_muted)
-                .w_full()
-                .wrap(),
+                .color(k.c.text_muted),
         )
         .child(text("Paused sites").font(FONT_UI).color(k.c.text_muted));
 
@@ -402,7 +400,31 @@ fn privacy_section(s: &State, k: &Kit) -> El {
 }
 
 fn data_section(s: &State, k: &Kit) -> El {
-    let mut body = section_col("settings-section-data")
+    let mut body = section_col("settings-section-data");
+    let profile_error = s
+        .settings_profile_error
+        .clone()
+        .filter(|error| !error.is_empty());
+    if let Some(error) = profile_error {
+        body = body.child(
+            text(error)
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-profile-error"),
+        );
+    } else {
+        let status = s
+            .settings_profile_status
+            .clone()
+            .unwrap_or_else(|| " ".into());
+        body = body.child(
+            text(status)
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-profile-status"),
+        );
+    }
+    body = body
         .child(data_action(
             s,
             k,
@@ -419,6 +441,34 @@ fn data_section(s: &State, k: &Kit) -> El {
             format!("Clear bookmarks ({})", s.bookmarks.len()),
             "Confirm clear bookmarks",
         ))
+        .child(data_action(
+            s,
+            k,
+            SettingsAction::ClearCookies,
+            "settings-clear-cookies",
+            "Clear cookies".into(),
+            "Confirm clear cookies",
+        ))
+        .child(
+            text("Clear cookies deletes first-party and third-party cookies for this profile and signs you out of sites.")
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-clear-cookies-note"),
+        )
+        .child(data_action(
+            s,
+            k,
+            SettingsAction::ClearBrowsingData,
+            "settings-clear-browsing-data",
+            "Clear browsing data".into(),
+            "Confirm clear browsing data",
+        ))
+        .child(
+            text("Clear browsing data also removes cache, site storage, download history, and saved form data.")
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .key("settings-clear-browsing-data-note"),
+        )
         .child(data_action(
             s,
             k,
@@ -467,30 +517,6 @@ fn data_section(s: &State, k: &Kit) -> El {
             "Import profile".into(),
             "Confirm import profile",
         ));
-    if let Some(status) = s.settings_profile_status.clone() {
-        body = body.child(
-            text(status)
-                .font(FONT_UI)
-                .color(k.c.text_muted)
-                .key("settings-profile-status"),
-        );
-    }
-    let profile_error = s.settings_profile_error.clone().unwrap_or_default();
-    body = body.child(
-        text(profile_error)
-            .font(FONT_UI)
-            .color(k.c.text_muted)
-            .key("settings-profile-error"),
-    );
-    if s.settings_confirm.is_some() {
-        body = body.child(
-            Button::new("Cancel")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|s: &mut State| s.cancel_settings_action())
-                .build(k)
-                .key("settings-confirm-cancel"),
-        );
-    }
     body
 }
 
@@ -503,7 +529,7 @@ fn data_action(
     confirm_label: &'static str,
 ) -> El {
     let confirming = s.settings_confirm == Some(action);
-    Button::new(if confirming {
+    let button = Button::new(if confirming {
         confirm_label
     } else {
         label.as_str()
@@ -515,7 +541,17 @@ fn data_action(
     })
     .on_press(move |s: &mut State| s.request_settings_action(action))
     .build(k)
-    .key(key)
+    .key(key);
+    if !confirming {
+        return button;
+    }
+    col().w_full().gap(6.0).child(button).child(
+        Button::new("Cancel")
+            .variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut State| s.cancel_settings_action())
+            .build(k)
+            .key("settings-confirm-cancel"),
+    )
 }
 
 fn advanced_section(s: &State, k: &Kit) -> El {

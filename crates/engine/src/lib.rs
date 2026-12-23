@@ -24,7 +24,7 @@ pub use mock::MockEngine;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TabId(pub u64);
 
-/// WebView2 tracking-prevention level. Default is Balanced, matching the runtime.
+/// WebView2 tracking-prevention level. Default Balanced matches the runtime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TrackingPreventionLevel {
     None,
@@ -198,6 +198,10 @@ pub trait BrowserEngine {
     fn set_download_dir(&mut self, _dir: Option<PathBuf>) {}
     fn set_ask_download_save_as(&mut self, _enabled: bool) {}
     fn set_tracking_prevention_level(&mut self, _level: TrackingPreventionLevel) {}
+    /// Delete every cookie on this profile, including first-party cookies.
+    fn clear_cookies(&mut self) {}
+    /// Clear cookies, cache, site storage, and related WebView2 browsing data.
+    fn clear_browsing_data(&mut self) {}
     fn zoom_factor(&self) -> f64 {
         1.0
     }
@@ -218,6 +222,14 @@ pub trait BrowserEngine {
     }
     fn tracking_prevention_level(&self) -> TrackingPreventionLevel {
         TrackingPreventionLevel::Balanced
+    }
+    /// How many times [`Self::clear_cookies`] ran. Zero when the backend does not record it.
+    fn cookies_cleared(&self) -> u32 {
+        0
+    }
+    /// How many times [`Self::clear_browsing_data`] ran. Zero when the backend does not record it.
+    fn browsing_data_cleared(&self) -> u32 {
+        0
     }
 }
 
