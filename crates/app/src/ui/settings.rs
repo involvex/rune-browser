@@ -343,6 +343,31 @@ fn privacy_section(s: &State, k: &Kit) -> El {
                 .font(FONT_UI)
                 .color(k.c.text_muted),
         )
+        .child(
+            text("Tracking prevention")
+                .font(FONT_UI)
+                .color(k.c.text_muted),
+        )
+        .child(
+            SegmentedControl::new(
+                &crate::TrackingPreventionLevel::LABELS,
+                Some(s.settings.tracking_prevention_level.index()),
+            )
+            .key("settings-tracking-prevention")
+            .label("Tracking prevention")
+            .fit()
+            .on_pick(|s: &mut State, index, _| {
+                s.set_tracking_prevention_level(crate::TrackingPreventionLevel::from_index(index));
+            })
+            .build(k),
+        )
+        .child(
+            text("Restricts classified trackers. This is not a third-party cookie switch. None turns tracking prevention off and does not speed up the runtime. Balanced is the WebView2 default.")
+                .font(FONT_UI)
+                .color(k.c.text_muted)
+                .w_full()
+                .wrap(),
+        )
         .child(text("Paused sites").font(FONT_UI).color(k.c.text_muted));
 
     if s.settings.paused_hosts.is_empty() {

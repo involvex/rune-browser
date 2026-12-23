@@ -13,14 +13,18 @@ use adblock::AdBlocker;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rune::{NativeView, Waker};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
-    ICoreWebView2, ICoreWebView2_4, ICoreWebView2_11, ICoreWebView2Controller,
+    ICoreWebView2, ICoreWebView2_4, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2Controller,
     ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment, ICoreWebView2Environment9,
+    ICoreWebView2Profile3,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoTaskMemPWSTR,
@@ -46,7 +50,8 @@ use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR};
 
 use crate::{
     BrowserEngine, ContextMenuEntry, DownloadStartPlan, EngineCommand, EngineEvent, TabId,
-    font_size_script, plan_download_start, should_block_http_navigation, should_open_new_tab,
+    TrackingPreventionLevel, font_size_script, plan_download_start, should_block_http_navigation,
+    should_open_new_tab,
 };
 
 struct Shared {
@@ -64,6 +69,7 @@ struct Shared {
     block_popups: RefCell<bool>,
     download_dir: RefCell<Option<PathBuf>>,
     ask_download_save_as: RefCell<bool>,
+    tracking_prevention_level: RefCell<TrackingPreventionLevel>,
 }
 
 impl Shared {
@@ -133,6 +139,7 @@ impl WebView2Engine {
                 block_popups: RefCell::new(false),
                 download_dir: RefCell::new(None),
                 ask_download_save_as: RefCell::new(false),
+                tracking_prevention_level: RefCell::new(TrackingPreventionLevel::Balanced),
             }),
             pending_create: Vec::new(),
         })
@@ -262,6 +269,7 @@ impl WebView2Engine {
                 }
             }
             apply_zoom(&controller, *self.shared.zoom_factor.borrow());
+            apply_tracking_prevention(&webview, *self.shared.tracking_prevention_level.borrow());
             live.controller = Some(controller);
             live.webview = Some(webview.clone());
             if let Some(url) = live.pending_url.take() {
@@ -738,6 +746,15 @@ impl BrowserEngine for WebView2Engine {
         *self.shared.ask_download_save_as.borrow_mut() = enabled;
     }
 
+    fn set_tracking_prevention_level(&mut self, level: TrackingPreventionLevel) {
+        *self.shared.tracking_prevention_level.borrow_mut() = level;
+        for live in self.tabs.values() {
+            if let Some(webview) = live.webview.as_ref() {
+                apply_tracking_prevention(webview, level);
+            }
+        }
+    }
+
     fn zoom_factor(&self) -> f64 {
         *self.shared.zoom_factor.borrow()
     }
@@ -760,6 +777,10 @@ impl BrowserEngine for WebView2Engine {
 
     fn ask_download_save_as(&self) -> bool {
         *self.shared.ask_download_save_as.borrow()
+    }
+
+    fn tracking_prevention_level(&self) -> TrackingPreventionLevel {
+        *self.shared.tracking_prevention_level.borrow()
     }
 }
 
@@ -843,6 +864,40 @@ fn apply_zoom(controller: &ICoreWebView2Controller, factor: f64) {
     unsafe {
         if controller.SetZoomFactor(factor).is_err() {
             // Zoom stays at the runtime default if this call fails.
+        }
+    }
+}
+
+fn tracking_prevention_com_level(
+    level: TrackingPreventionLevel,
+) -> COREWEBVIEW2_TRACKING_PREVENTION_LEVEL {
+    match level {
+        TrackingPreventionLevel::None => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+        TrackingPreventionLevel::Basic => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
+        TrackingPreventionLevel::Balanced => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+        TrackingPreventionLevel::Strict => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+    }
+}
+
+fn apply_tracking_prevention(webview: &ICoreWebView2, level: TrackingPreventionLevel) {
+    // SAFETY: `webview` is a live ICoreWebView2 on the UI thread. Profile3 is
+    // queried best-effort; older runtimes keep the current tracking-prevention
+    // default when the cast fails.
+    unsafe {
+        let Ok(webview13) = webview.cast::<ICoreWebView2_13>() else {
+            return;
+        };
+        let Ok(profile) = webview13.Profile() else {
+            return;
+        };
+        let Ok(profile3) = profile.cast::<ICoreWebView2Profile3>() else {
+            return;
+        };
+        if profile3
+            .SetPreferredTrackingPreventionLevel(tracking_prevention_com_level(level))
+            .is_err()
+        {
+            // Tracking prevention stays at the runtime default if this call fails.
         }
     }
 }

@@ -16,7 +16,8 @@ use rune::{AppSpec, Key, KeyEvent, NativeView, TextEdit, Tx, Waker};
 
 pub use profile::{
     Bookmark, FilterRefreshInterval, FontSizeChoice, HistoryEntry, NewTabBehavior,
-    SearchEnginePreset, StartupBehavior, StoredExtension, StoredFilterList, default_profile_dir,
+    SearchEnginePreset, StartupBehavior, StoredExtension, StoredFilterList,
+    TrackingPreventionLevel, default_profile_dir,
 };
 pub use ui::TITLEBAR_H;
 pub use view::view;
@@ -134,6 +135,7 @@ pub struct BrowserSettings {
     pub filter_refresh_interval: profile::FilterRefreshInterval,
     pub downloads_dir: TextEdit,
     pub ask_download_save_as: bool,
+    pub tracking_prevention_level: profile::TrackingPreventionLevel,
 }
 
 impl BrowserSettings {
@@ -155,6 +157,7 @@ impl BrowserSettings {
             filter_refresh_interval: profile::FilterRefreshInterval::Manual,
             downloads_dir: TextEdit::new(""),
             ask_download_save_as: false,
+            tracking_prevention_level: profile::TrackingPreventionLevel::Balanced,
         }
     }
 }
@@ -707,6 +710,12 @@ impl State {
         self.persist_if_changed();
     }
 
+    pub fn set_tracking_prevention_level(&mut self, level: profile::TrackingPreventionLevel) {
+        self.settings.tracking_prevention_level = level;
+        self.push_engine_settings();
+        self.persist_if_changed();
+    }
+
     fn push_engine_settings(&mut self) {
         let zoom = f64::from(self.settings.default_zoom_percent) / 100.0;
         self.engine.set_zoom_factor(zoom);
@@ -722,6 +731,10 @@ impl State {
         });
         self.engine
             .set_ask_download_save_as(self.settings.ask_download_save_as);
+        self.engine
+            .set_tracking_prevention_level(engine_tracking_level(
+                self.settings.tracking_prevention_level,
+            ));
     }
 
     pub fn set_settings_section(&mut self, section: SettingsSection) {
@@ -910,6 +923,7 @@ impl State {
         self.settings.filter_refresh_interval = defaults.filter_refresh_interval;
         self.settings.downloads_dir = TextEdit::new(defaults.downloads_dir);
         self.settings.ask_download_save_as = defaults.ask_download_save_as;
+        self.settings.tracking_prevention_level = defaults.tracking_prevention_level;
         self.committed_search = defaults.search_engine_url;
         self.settings_search_error = None;
         self.settings_confirm = None;
@@ -1304,6 +1318,7 @@ impl State {
         self.settings.filter_refresh_interval = saved.settings.filter_refresh_interval;
         self.settings.downloads_dir = TextEdit::new(saved.settings.downloads_dir);
         self.settings.ask_download_save_as = saved.settings.ask_download_save_as;
+        self.settings.tracking_prevention_level = saved.settings.tracking_prevention_level;
         self.settings_search_error = None;
         self.push_engine_settings();
         self.adblocker.set_enabled(self.settings.adblock_enabled);
@@ -1409,6 +1424,7 @@ impl State {
                 filter_refresh_interval: self.settings.filter_refresh_interval,
                 downloads_dir: self.settings.downloads_dir.text.trim().to_string(),
                 ask_download_save_as: self.settings.ask_download_save_as,
+                tracking_prevention_level: self.settings.tracking_prevention_level,
             },
             session: profile::StoredSession {
                 active: self.active,
@@ -2044,6 +2060,17 @@ pub fn upgrade_to_https(url: &str, enabled: bool) -> String {
     format!("https://{}", &trimmed[7..])
 }
 
+fn engine_tracking_level(
+    level: profile::TrackingPreventionLevel,
+) -> engine::TrackingPreventionLevel {
+    match level {
+        profile::TrackingPreventionLevel::None => engine::TrackingPreventionLevel::None,
+        profile::TrackingPreventionLevel::Basic => engine::TrackingPreventionLevel::Basic,
+        profile::TrackingPreventionLevel::Balanced => engine::TrackingPreventionLevel::Balanced,
+        profile::TrackingPreventionLevel::Strict => engine::TrackingPreventionLevel::Strict,
+    }
+}
+
 /// Whether enabled filter lists should refresh. Manual (`None`) is never due.
 pub fn filter_refresh_due(
     interval_hours: Option<u64>,
@@ -2621,6 +2648,7 @@ mod tests {
         assert!(rt.find("settings-cosmetic").is_some());
         assert!(rt.find("settings-https-only").is_some());
         assert!(rt.find("settings-block-popups").is_some());
+        assert!(rt.find("settings-tracking-prevention").is_some());
         assert!(rt.find("settings-paused-empty").is_some());
         assert!(rt.find("settings-home").is_none());
 
@@ -2700,6 +2728,7 @@ mod tests {
         state.set_default_zoom(150);
         state.set_https_only(true);
         state.set_block_popups(true);
+        state.set_tracking_prevention_level(profile::TrackingPreventionLevel::Strict);
         state.settings.homepage = TextEdit::new("https://home.example");
         assert!(state.add_filter_list("https://filters.example/custom.txt"));
         assert_eq!(state.history.len(), 1);
@@ -2717,6 +2746,10 @@ mod tests {
         assert_eq!(state.settings.font_size, profile::FontSizeChoice::Medium);
         assert!(!state.settings.https_only);
         assert!(!state.settings.block_popups);
+        assert_eq!(
+            state.settings.tracking_prevention_level,
+            profile::TrackingPreventionLevel::Balanced
+        );
         assert_eq!(
             state.settings.filter_refresh_interval,
             profile::FilterRefreshInterval::Manual
@@ -3451,6 +3484,7 @@ mod tests {
         state.set_font_size(profile::FontSizeChoice::Large);
         state.set_https_only(true);
         state.set_block_popups(true);
+        state.set_tracking_prevention_level(profile::TrackingPreventionLevel::Strict);
         state.set_filter_refresh_interval(profile::FilterRefreshInterval::Weekly);
         state.settings.downloads_dir = TextEdit::new(r"C:\Downloads\Rune");
         state.commit_downloads_dir();
@@ -3459,6 +3493,10 @@ mod tests {
         assert_eq!(state.engine.font_size_percent(), 110);
         assert!(state.engine.https_only());
         assert!(state.engine.block_popups());
+        assert_eq!(
+            state.engine.tracking_prevention_level(),
+            engine::TrackingPreventionLevel::Strict
+        );
         assert_eq!(
             state.engine.download_dir(),
             Some(std::path::PathBuf::from(r"C:\Downloads\Rune"))
@@ -3485,6 +3523,14 @@ mod tests {
         assert_eq!(restored.settings.font_size, profile::FontSizeChoice::Large);
         assert!(restored.settings.https_only);
         assert!(restored.settings.block_popups);
+        assert_eq!(
+            restored.settings.tracking_prevention_level,
+            profile::TrackingPreventionLevel::Strict
+        );
+        assert_eq!(
+            restored.engine.tracking_prevention_level(),
+            engine::TrackingPreventionLevel::Strict
+        );
         assert_eq!(
             restored.settings.filter_refresh_interval,
             profile::FilterRefreshInterval::Weekly
