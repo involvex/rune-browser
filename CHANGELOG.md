@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Features
+- feat(browser): add print
 - feat(browser): add find in page
 
 ## [0.1.4] - 2026-12-25

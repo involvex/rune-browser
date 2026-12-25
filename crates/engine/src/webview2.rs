@@ -20,16 +20,17 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
     COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE,
     COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
-    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
-    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
     ICoreWebView2, ICoreWebView2_2, ICoreWebView2_4, ICoreWebView2_11, ICoreWebView2_13,
-    ICoreWebView2_28, ICoreWebView2Controller, ICoreWebView2CookieManager,
+    ICoreWebView2_16, ICoreWebView2_28, ICoreWebView2Controller, ICoreWebView2CookieManager,
     ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment, ICoreWebView2Environment9,
     ICoreWebView2Environment15, ICoreWebView2Find, ICoreWebView2Profile2, ICoreWebView2Profile3,
 };
@@ -83,6 +84,7 @@ struct Shared {
     pending_clear_browsing_data: RefCell<bool>,
     cookies_cleared: RefCell<u32>,
     browsing_data_cleared: RefCell<u32>,
+    prints_requested: RefCell<u32>,
 }
 
 impl Shared {
@@ -105,6 +107,7 @@ struct LiveTab {
     pending_url: Option<String>,
     pending_scripts: Vec<String>,
     pending_find: Option<PendingFind>,
+    pending_print: bool,
     creating: bool,
     visible: bool,
 }
@@ -166,6 +169,7 @@ impl WebView2Engine {
                 pending_clear_browsing_data: RefCell::new(false),
                 cookies_cleared: RefCell::new(0),
                 browsing_data_cleared: RefCell::new(0),
+                prints_requested: RefCell::new(0),
             }),
             pending_create: Vec::new(),
         })
@@ -308,6 +312,10 @@ impl WebView2Engine {
             }
             if let Some(pending) = live.pending_find.take() {
                 apply_find(&webview, &self.env, tab, pending, &self.shared);
+            }
+            if live.pending_print {
+                live.pending_print = false;
+                apply_print(&webview, tab, &self.shared);
             }
         }
         Ok(())
@@ -613,6 +621,7 @@ impl BrowserEngine for WebView2Engine {
             pending_url: None,
             pending_scripts: Vec::new(),
             pending_find: None,
+            pending_print: false,
             creating: false,
             visible: false,
         });
@@ -727,6 +736,9 @@ impl BrowserEngine for WebView2Engine {
             EngineCommand::FindStop { tab } => {
                 self.dispatch_find(tab, PendingFind::Stop);
             }
+            EngineCommand::Print { tab } => {
+                self.dispatch_print(tab);
+            }
         }
     }
 
@@ -757,6 +769,7 @@ impl BrowserEngine for WebView2Engine {
                     && (live.creating
                         || live.pending_url.is_some()
                         || live.pending_find.is_some()
+                        || live.pending_print
                         || live.view.in_window())
             })
     }
@@ -865,6 +878,10 @@ impl BrowserEngine for WebView2Engine {
     fn browsing_data_cleared(&self) -> u32 {
         *self.shared.browsing_data_cleared.borrow()
     }
+
+    fn prints_requested(&self) -> u32 {
+        *self.shared.prints_requested.borrow()
+    }
 }
 
 impl WebView2Engine {
@@ -881,6 +898,18 @@ impl WebView2Engine {
                     ) => PendingFind::Start(query),
                     (_, next) => next,
                 });
+            }
+        }
+    }
+
+    fn dispatch_print(&mut self, tab: TabId) {
+        let next = self.shared.prints_requested.borrow().saturating_add(1);
+        *self.shared.prints_requested.borrow_mut() = next;
+        if let Some(live) = self.tabs.get_mut(&tab) {
+            if let Some(webview) = live.webview.clone() {
+                apply_print(&webview, tab, &self.shared);
+            } else {
+                live.pending_print = true;
             }
         }
     }
@@ -1503,6 +1532,26 @@ fn emit_find_status(tab: TabId, find: &ICoreWebView2Find, shared: &Shared) {
         match_count,
         active_index,
     });
+}
+
+fn apply_print(webview: &ICoreWebView2, tab: TabId, shared: &Shared) {
+    let Ok(webview16) = webview.clone().cast::<ICoreWebView2_16>() else {
+        shared.push(EngineEvent::Error {
+            tab: Some(tab),
+            message: "Print needs a newer WebView2 runtime.".into(),
+        });
+        return;
+    };
+    // SAFETY: `webview16` is a live ICoreWebView2_16 on the UI thread.
+    // ShowPrintUI is a no-op when a print dialog is already open.
+    unsafe {
+        if webview16
+            .ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER)
+            .is_err()
+        {
+            // The dialog is already showing, or the runtime refused this call.
+        }
+    }
 }
 
 fn execute_script(webview: &ICoreWebView2, script: &str) {

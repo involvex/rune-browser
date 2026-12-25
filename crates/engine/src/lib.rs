@@ -132,6 +132,10 @@ pub enum EngineCommand {
     FindStop {
         tab: TabId,
     },
+    /// Open the print dialog for `tab`. Older WebView2 runtimes skip print.
+    Print {
+        tab: TabId,
+    },
 }
 
 /// Events the engine delivers back to the UI thread.
@@ -252,6 +256,10 @@ pub trait BrowserEngine {
     }
     /// How many times [`Self::clear_browsing_data`] ran. Zero when the backend does not record it.
     fn browsing_data_cleared(&self) -> u32 {
+        0
+    }
+    /// How many times [`EngineCommand::Print`] ran. Zero when the backend does not record it.
+    fn prints_requested(&self) -> u32 {
         0
     }
 }
