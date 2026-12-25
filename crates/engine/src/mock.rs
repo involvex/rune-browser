@@ -21,6 +21,9 @@ struct MockTab {
     history: Vec<String>,
     index: usize,
     visible: bool,
+    find_query: String,
+    find_matches: i32,
+    find_active: i32,
 }
 
 /// Records commands and synthesizes navigation events without a real webview.
@@ -98,6 +101,71 @@ impl MockEngine {
     fn tab_mut(&mut self, id: TabId) -> &mut MockTab {
         self.tabs.entry(id).or_default()
     }
+
+    fn start_find(&mut self, tab: TabId, query: String) {
+        let query = query.trim().to_string();
+        if query.is_empty() {
+            self.stop_find(tab);
+            return;
+        }
+        let (match_count, active_index) = {
+            let state = self.tab_mut(tab);
+            state.find_query = query.clone();
+            state.find_matches = count_find_matches(&state.url, &state.title, &query);
+            state.find_active = if state.find_matches > 0 { 1 } else { -1 };
+            (state.find_matches, state.find_active)
+        };
+        self.push(EngineEvent::FindResult {
+            tab,
+            match_count,
+            active_index,
+        });
+    }
+
+    fn step_find(&mut self, tab: TabId, delta: i32) {
+        let (match_count, active_index) = {
+            let state = self.tab_mut(tab);
+            if state.find_query.is_empty() || state.find_matches <= 0 {
+                return;
+            }
+            let count = state.find_matches;
+            let current = if state.find_active < 1 {
+                1
+            } else {
+                state.find_active
+            };
+            state.find_active = ((current - 1 + delta).rem_euclid(count)) + 1;
+            (state.find_matches, state.find_active)
+        };
+        self.push(EngineEvent::FindResult {
+            tab,
+            match_count,
+            active_index,
+        });
+    }
+
+    fn stop_find(&mut self, tab: TabId) {
+        {
+            let state = self.tab_mut(tab);
+            state.find_query.clear();
+            state.find_matches = 0;
+            state.find_active = -1;
+        }
+        self.push(EngineEvent::FindResult {
+            tab,
+            match_count: 0,
+            active_index: -1,
+        });
+    }
+}
+
+fn count_find_matches(url: &str, title: &str, query: &str) -> i32 {
+    let haystack = format!("{url} {title}").to_ascii_lowercase();
+    let needle = query.to_ascii_lowercase();
+    if needle.is_empty() {
+        return 0;
+    }
+    i32::try_from(haystack.matches(&needle).count()).unwrap_or(i32::MAX)
 }
 
 impl BrowserEngine for MockEngine {
@@ -232,6 +300,18 @@ impl BrowserEngine for MockEngine {
             }
             EngineCommand::SetContextMenuItems { tab, items } => {
                 self.context_menus.insert(tab, items);
+            }
+            EngineCommand::FindStart { tab, query } => {
+                self.start_find(tab, query);
+            }
+            EngineCommand::FindNext { tab } => {
+                self.step_find(tab, 1);
+            }
+            EngineCommand::FindPrevious { tab } => {
+                self.step_find(tab, -1);
+            }
+            EngineCommand::FindStop { tab } => {
+                self.stop_find(tab);
             }
         }
     }
@@ -443,5 +523,64 @@ mod tests {
         engine.clear_browsing_data();
         assert_eq!(engine.cookies_cleared(), 2);
         assert_eq!(engine.browsing_data_cleared(), 1);
+    }
+
+    #[test]
+    fn find_start_next_previous_and_stop() {
+        let mut engine = MockEngine::new();
+        let tab = TabId(1);
+        engine.send(EngineCommand::Navigate {
+            tab,
+            url: "https://example.com/watch".into(),
+        });
+        let _ = engine.drain_events();
+        engine.send(EngineCommand::FindStart {
+            tab,
+            query: "example".into(),
+        });
+        let started = engine.drain_events();
+        assert!(started.iter().any(|event| matches!(
+            event,
+            EngineEvent::FindResult {
+                match_count,
+                active_index,
+                ..
+            } if *match_count >= 1 && *active_index == 1
+        )));
+        engine.send(EngineCommand::FindNext { tab });
+        let next = engine.drain_events();
+        assert!(next.iter().any(|event| matches!(
+            event,
+            EngineEvent::FindResult { active_index, .. } if *active_index >= 1
+        )));
+        engine.send(EngineCommand::FindPrevious { tab });
+        let prev = engine.drain_events();
+        assert!(prev.iter().any(|event| matches!(
+            event,
+            EngineEvent::FindResult { active_index, .. } if *active_index >= 1
+        )));
+        engine.send(EngineCommand::FindStop { tab });
+        let stopped = engine.drain_events();
+        assert!(stopped.iter().any(|event| matches!(
+            event,
+            EngineEvent::FindResult {
+                match_count: 0,
+                active_index: -1,
+                ..
+            }
+        )));
+        engine.send(EngineCommand::FindStart {
+            tab,
+            query: "   ".into(),
+        });
+        let empty = engine.drain_events();
+        assert!(empty.iter().any(|event| matches!(
+            event,
+            EngineEvent::FindResult {
+                match_count: 0,
+                active_index: -1,
+                ..
+            }
+        )));
     }
 }

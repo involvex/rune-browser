@@ -29,18 +29,20 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
     ICoreWebView2, ICoreWebView2_2, ICoreWebView2_4, ICoreWebView2_11, ICoreWebView2_13,
-    ICoreWebView2Controller, ICoreWebView2CookieManager, ICoreWebView2DownloadStartingEventArgs,
-    ICoreWebView2Environment, ICoreWebView2Environment9, ICoreWebView2Profile2,
-    ICoreWebView2Profile3,
+    ICoreWebView2_28, ICoreWebView2Controller, ICoreWebView2CookieManager,
+    ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment, ICoreWebView2Environment9,
+    ICoreWebView2Environment15, ICoreWebView2Find, ICoreWebView2Profile2, ICoreWebView2Profile3,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, ClearBrowsingDataCompletedHandler,
     CoTaskMemPWSTR, ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     CustomItemSelectedEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
-    ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    ExecuteScriptCompletedHandler, FindActiveMatchIndexChangedEventHandler,
+    FindMatchCountChangedEventHandler, FindStartCompletedHandler, HistoryChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, RECT, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
@@ -102,8 +104,17 @@ struct LiveTab {
     webview: Option<ICoreWebView2>,
     pending_url: Option<String>,
     pending_scripts: Vec<String>,
+    pending_find: Option<PendingFind>,
     creating: bool,
     visible: bool,
+}
+
+#[derive(Clone, Debug)]
+enum PendingFind {
+    Start(String),
+    Next,
+    Previous,
+    Stop,
 }
 
 /// WebView2 engine hosted in Rune [`NativeView`] slots.
@@ -294,6 +305,9 @@ impl WebView2Engine {
             let scripts = std::mem::take(&mut live.pending_scripts);
             for script in scripts {
                 execute_script(&webview, &script);
+            }
+            if let Some(pending) = live.pending_find.take() {
+                apply_find(&webview, &self.env, tab, pending, &self.shared);
             }
         }
         Ok(())
@@ -538,6 +552,13 @@ impl WebView2Engine {
                     .map_err(|e| e.to_string())?;
             }
 
+            // Find lives on ICoreWebView2_28; older runtimes skip find-in-page.
+            if let Ok(webview28) = webview.clone().cast::<ICoreWebView2_28>()
+                && let Ok(find) = webview28.Find()
+            {
+                wire_find_events(tab, &find, Rc::clone(&shared))?;
+            }
+
             // ContextMenuRequested lives on ICoreWebView2_11; older runtimes skip
             // custom entries and keep the default menu.
             if let Ok(webview11) = webview.clone().cast::<ICoreWebView2_11>() {
@@ -591,6 +612,7 @@ impl BrowserEngine for WebView2Engine {
             webview: None,
             pending_url: None,
             pending_scripts: Vec::new(),
+            pending_find: None,
             creating: false,
             visible: false,
         });
@@ -693,6 +715,18 @@ impl BrowserEngine for WebView2Engine {
             EngineCommand::SetContextMenuItems { tab, items } => {
                 self.shared.context_menus.borrow_mut().insert(tab.0, items);
             }
+            EngineCommand::FindStart { tab, query } => {
+                self.dispatch_find(tab, PendingFind::Start(query));
+            }
+            EngineCommand::FindNext { tab } => {
+                self.dispatch_find(tab, PendingFind::Next);
+            }
+            EngineCommand::FindPrevious { tab } => {
+                self.dispatch_find(tab, PendingFind::Previous);
+            }
+            EngineCommand::FindStop { tab } => {
+                self.dispatch_find(tab, PendingFind::Stop);
+            }
         }
     }
 
@@ -720,7 +754,10 @@ impl BrowserEngine for WebView2Engine {
         !self.pending_create.is_empty()
             || self.tabs.values().any(|live| {
                 live.controller.is_none()
-                    && (live.creating || live.pending_url.is_some() || live.view.in_window())
+                    && (live.creating
+                        || live.pending_url.is_some()
+                        || live.pending_find.is_some()
+                        || live.view.in_window())
             })
     }
 
@@ -831,6 +868,23 @@ impl BrowserEngine for WebView2Engine {
 }
 
 impl WebView2Engine {
+    fn dispatch_find(&mut self, tab: TabId, pending: PendingFind) {
+        if let Some(live) = self.tabs.get_mut(&tab) {
+            if let Some(webview) = live.webview.clone() {
+                apply_find(&webview, &self.env, tab, pending, &self.shared);
+            } else {
+                live.pending_find = Some(match (live.pending_find.take(), pending) {
+                    (_, PendingFind::Stop) => PendingFind::Stop,
+                    (
+                        Some(PendingFind::Start(query)),
+                        PendingFind::Next | PendingFind::Previous,
+                    ) => PendingFind::Start(query),
+                    (_, next) => next,
+                });
+            }
+        }
+    }
+
     fn webview(&self, tab: TabId) -> Option<ICoreWebView2> {
         self.tabs.get(&tab).and_then(|t| t.webview.clone())
     }
@@ -1265,6 +1319,190 @@ fn add_context_menu_items(
             }
         }
     }
+}
+
+fn wire_find_events(
+    tab: TabId,
+    find: &ICoreWebView2Find,
+    shared: Rc<Shared>,
+) -> Result<(), String> {
+    let count_shared = Rc::clone(&shared);
+    let count_find = find.clone();
+    let mut token = 0i64;
+    // SAFETY: `find` is the live ICoreWebView2Find for this tab on the UI thread.
+    unsafe {
+        find.add_MatchCountChanged(
+            &FindMatchCountChangedEventHandler::create(Box::new(move |_, _| {
+                emit_find_status(tab, &count_find, &count_shared);
+                Ok(())
+            })),
+            &mut token,
+        )
+        .map_err(|e| e.to_string())?;
+        let index_shared = Rc::clone(&shared);
+        let index_find = find.clone();
+        find.add_ActiveMatchIndexChanged(
+            &FindActiveMatchIndexChangedEventHandler::create(Box::new(move |_, _| {
+                emit_find_status(tab, &index_find, &index_shared);
+                Ok(())
+            })),
+            &mut token,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn apply_find(
+    webview: &ICoreWebView2,
+    env: &ICoreWebView2Environment,
+    tab: TabId,
+    pending: PendingFind,
+    shared: &Rc<Shared>,
+) {
+    let Some(find) = find_session(webview) else {
+        shared.push(EngineEvent::Error {
+            tab: Some(tab),
+            message: "Find in page needs a newer WebView2 runtime.".into(),
+        });
+        return;
+    };
+    match pending {
+        PendingFind::Start(query) => start_find(&find, env, tab, query, shared),
+        PendingFind::Next => {
+            // SAFETY: `find` is the live find session for this tab on the UI thread.
+            unsafe {
+                if find.FindNext().is_err() {
+                    // FindNext is best-effort when no session is active.
+                }
+            }
+            emit_find_status(tab, &find, shared);
+        }
+        PendingFind::Previous => {
+            // SAFETY: `find` is the live find session for this tab on the UI thread.
+            unsafe {
+                if find.FindPrevious().is_err() {
+                    // FindPrevious is best-effort when no session is active.
+                }
+            }
+            emit_find_status(tab, &find, shared);
+        }
+        PendingFind::Stop => {
+            // SAFETY: `find` is the live find session for this tab on the UI thread.
+            unsafe {
+                if find.Stop().is_err() {
+                    // Stop is best-effort when no session is active.
+                }
+            }
+            shared.push(EngineEvent::FindResult {
+                tab,
+                match_count: 0,
+                active_index: -1,
+            });
+        }
+    }
+}
+
+fn find_session(webview: &ICoreWebView2) -> Option<ICoreWebView2Find> {
+    let webview28 = webview.clone().cast::<ICoreWebView2_28>().ok()?;
+    // SAFETY: `webview28` is a live ICoreWebView2_28 on the UI thread.
+    unsafe { webview28.Find().ok() }
+}
+
+fn start_find(
+    find: &ICoreWebView2Find,
+    env: &ICoreWebView2Environment,
+    tab: TabId,
+    query: String,
+    shared: &Rc<Shared>,
+) {
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        apply_find_stop(find, tab, shared);
+        return;
+    }
+    let Ok(env15) = env.clone().cast::<ICoreWebView2Environment15>() else {
+        shared.push(EngineEvent::Error {
+            tab: Some(tab),
+            message: "Find in page needs a newer WebView2 runtime.".into(),
+        });
+        return;
+    };
+    // SAFETY: `env15` and `find` are live COM objects on the UI thread. The
+    // HSTRING lives for the duration of SetFindTerm / Start.
+    unsafe {
+        let Ok(options) = env15.CreateFindOptions() else {
+            shared.push(EngineEvent::Error {
+                tab: Some(tab),
+                message: "Find in page could not create search options.".into(),
+            });
+            return;
+        };
+        if options.SetFindTerm(&HSTRING::from(query.as_str())).is_err()
+            || options.SetIsCaseSensitive(false).is_err()
+            || options.SetShouldHighlightAllMatches(true).is_err()
+            || options.SetShouldMatchWord(false).is_err()
+            || options.SetSuppressDefaultFindDialog(true).is_err()
+        {
+            shared.push(EngineEvent::Error {
+                tab: Some(tab),
+                message: "Find in page could not apply search options.".into(),
+            });
+            return;
+        }
+        // A new term should start at the first match. Stop first so Start does
+        // not continue from the previous session index.
+        if find.Stop().is_err() {
+            // Stop is best-effort when no session is active.
+        }
+        let start_shared = Rc::clone(shared);
+        let start_find = find.clone();
+        let handler = FindStartCompletedHandler::create(Box::new(move |error| {
+            if error.is_ok() {
+                emit_find_status(tab, &start_find, &start_shared);
+            }
+            Ok(())
+        }));
+        if find.Start(&options, &handler).is_err() {
+            shared.push(EngineEvent::Error {
+                tab: Some(tab),
+                message: "Find in page could not start.".into(),
+            });
+        }
+    }
+}
+
+fn apply_find_stop(find: &ICoreWebView2Find, tab: TabId, shared: &Shared) {
+    // SAFETY: `find` is the live find session for this tab on the UI thread.
+    unsafe {
+        if find.Stop().is_err() {
+            // Stop is best-effort when no session is active.
+        }
+    }
+    shared.push(EngineEvent::FindResult {
+        tab,
+        match_count: 0,
+        active_index: -1,
+    });
+}
+
+fn emit_find_status(tab: TabId, find: &ICoreWebView2Find, shared: &Shared) {
+    let mut match_count = 0i32;
+    let mut active_index = -1i32;
+    // SAFETY: `find` is the live find session for this tab on the UI thread.
+    unsafe {
+        if find.MatchCount(&mut match_count).is_err() {
+            match_count = 0;
+        }
+        if find.ActiveMatchIndex(&mut active_index).is_err() {
+            active_index = -1;
+        }
+    }
+    shared.push(EngineEvent::FindResult {
+        tab,
+        match_count,
+        active_index,
+    });
 }
 
 fn execute_script(webview: &ICoreWebView2, script: &str) {

@@ -222,6 +222,16 @@ pub fn toolbar(s: &State, k: &Kit) -> El {
         .child(nav)
         .child(address_el)
         .child(
+            IconButton::new(&glyphs::SEARCH)
+                .variant(IconButtonVariant::Ghost)
+                .label("Find in page")
+                .help("Find in page")
+                .pressed(s.find_open)
+                .on_press(|s: &mut State| s.toggle_find())
+                .build(k)
+                .key("find-button"),
+        )
+        .child(
             IconButton::new(if bookmarked {
                 &glyphs::STAR_FILLED
             } else {

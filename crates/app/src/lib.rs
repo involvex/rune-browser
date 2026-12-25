@@ -190,6 +190,11 @@ pub struct State {
     pub filter_refreshing: bool,
     pub filter_status: String,
     pub engine_error: Option<String>,
+    pub find_open: bool,
+    pub find_query: TextEdit,
+    pub find_match_count: i32,
+    pub find_active_index: i32,
+    find_started_query: String,
     pub engine: Box<dyn BrowserEngine>,
     pub adblocker: Arc<AdBlocker>,
     profile_dir: Option<PathBuf>,
@@ -258,6 +263,11 @@ impl State {
             filter_refreshing: false,
             filter_status: String::new(),
             engine_error,
+            find_open: false,
+            find_query: TextEdit::new(""),
+            find_match_count: 0,
+            find_active_index: -1,
+            find_started_query: String::new(),
             engine,
             adblocker,
             profile_dir: None,
@@ -398,10 +408,15 @@ impl State {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        self.engine.send(EngineCommand::FindStop { tab: TabId(id) });
         self.engine.send(EngineCommand::CloseTab { tab: TabId(id) });
         self.tabs.remove(index);
         if self.tabs.is_empty() {
             self.open_tab(None);
+            if self.find_open {
+                self.find_started_query.clear();
+                self.find_from_query();
+            }
             return;
         }
         if self.active >= self.tabs.len() {
@@ -410,13 +425,24 @@ impl State {
             self.active -= 1;
         }
         self.focus_active();
+        if self.find_open {
+            self.find_started_query.clear();
+            self.find_from_query();
+        }
         self.persist_if_changed();
     }
 
     pub fn select_tab(&mut self, id: u64) {
         if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+            if self.find_open {
+                self.stop_find_on_active();
+            }
             self.active = index;
             self.focus_active();
+            if self.find_open {
+                self.find_started_query.clear();
+                self.find_from_query();
+            }
             self.persist_if_changed();
         }
     }
@@ -1691,12 +1717,131 @@ impl State {
                         self.run_extension_action_on_tab(&ext_id, &title, tab.0);
                     }
                 }
+                EngineEvent::FindResult {
+                    tab,
+                    match_count,
+                    active_index,
+                } => {
+                    if self.active_tab().map(|item| item.id) == Some(tab.0) {
+                        self.find_match_count = match_count;
+                        self.find_active_index = active_index;
+                    }
+                }
             }
         }
     }
 
     fn tab_mut(&mut self, id: TabId) -> Option<&mut TabState> {
         self.tabs.iter_mut().find(|t| t.id == id.0)
+    }
+
+    pub fn toggle_find(&mut self) {
+        if self.find_open {
+            self.close_find();
+        } else {
+            self.open_find();
+        }
+    }
+
+    pub fn open_find(&mut self) {
+        self.find_open = true;
+        self.shield_open = false;
+        self.extensions_open = false;
+        if !self.find_query.text.trim().is_empty() {
+            self.find_from_query();
+        }
+    }
+
+    pub fn close_find(&mut self) {
+        self.stop_find_on_active();
+        self.find_open = false;
+        self.find_match_count = 0;
+        self.find_active_index = -1;
+        self.find_started_query.clear();
+    }
+
+    /// Start find when the query changed, otherwise move to the next match.
+    pub fn find_from_query(&mut self) {
+        if !self.find_open {
+            return;
+        }
+        let query = self.find_query.text.trim().to_string();
+        if query.is_empty() {
+            self.stop_find_on_active();
+            self.find_match_count = 0;
+            self.find_active_index = -1;
+            self.find_started_query.clear();
+            return;
+        }
+        if query == self.find_started_query {
+            self.find_next();
+            return;
+        }
+        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+            return;
+        };
+        self.find_started_query = query.clone();
+        self.engine.send(EngineCommand::FindStart {
+            tab: TabId(tab_id),
+            query,
+        });
+    }
+
+    pub fn find_next(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if self.find_started_query.is_empty() {
+            self.find_from_query();
+            return;
+        }
+        self.engine
+            .send(EngineCommand::FindNext { tab: TabId(tab.id) });
+    }
+
+    pub fn find_previous(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if self.find_started_query.is_empty() {
+            self.find_from_query();
+            return;
+        }
+        self.engine
+            .send(EngineCommand::FindPrevious { tab: TabId(tab.id) });
+    }
+
+    fn stop_find_on_active(&mut self) {
+        if let Some(tab) = self.active_tab() {
+            self.engine
+                .send(EngineCommand::FindStop { tab: TabId(tab.id) });
+        }
+    }
+
+    fn poll_find_query(&mut self) -> bool {
+        if !self.find_open {
+            return false;
+        }
+        let query = self.find_query.text.trim().to_string();
+        if query == self.find_started_query {
+            return false;
+        }
+        if query.is_empty() {
+            self.stop_find_on_active();
+            self.find_match_count = 0;
+            self.find_active_index = -1;
+            self.find_started_query.clear();
+            return true;
+        }
+        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+            return false;
+        };
+        self.find_started_query = query.clone();
+        self.engine.send(EngineCommand::FindStart {
+            tab: TabId(tab_id),
+            query,
+        });
+        true
     }
 
     pub fn install_extension_from_draft(&mut self) {
@@ -2176,13 +2321,18 @@ fn poll(s: &mut State, _now: f64, _tx: &mut Tx) -> bool {
     }
     let lists_updated = s.poll_filter_refresh();
     let handed_off = s.poll_launch_handoff();
+    let find_updated = s.poll_find_query();
     s.maybe_auto_refresh_filters();
     s.persist_if_changed();
-    pending || had_events || lists_updated || handed_off
+    pending || had_events || lists_updated || handed_off || find_updated
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
+        if s.find_open {
+            s.close_find();
+            return true;
+        }
         if s.fullscreen {
             s.fullscreen = false;
             return true;
@@ -2213,6 +2363,19 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('l') {
         tx.focus("address-bar", true);
+        return true;
+    }
+    if ev.is_command('f') {
+        s.open_find();
+        tx.focus("find-bar", true);
+        return true;
+    }
+    if s.find_open && ev.key == Key::Function(3) {
+        if ev.mods.shift {
+            s.find_previous();
+        } else {
+            s.find_next();
+        }
         return true;
     }
     if ev.is_command('r') || ev.key == Key::Function(5) {
@@ -2326,7 +2489,52 @@ mod tests {
         assert!(rt.find("bookmark-button").is_some());
         assert!(rt.find("history-button").is_some());
         assert!(rt.find("bookmarks-button").is_some());
+        assert!(rt.find("find-button").is_some());
         assert!(rt.find("new-tab-page").is_some());
+        assert!(rt.find("find-bar").is_none());
+    }
+
+    #[test]
+    fn find_bar_searches_the_active_page() {
+        let mut state = State::default();
+        state.open_tab(Some("https://example.com/watch".into()));
+        drain(&mut state);
+        state.open_find();
+        state.find_query = TextEdit::new("example");
+        assert!(state.poll_find_query());
+        drain(&mut state);
+        assert!(state.find_open);
+        assert!(state.find_match_count >= 1);
+        assert_eq!(state.find_active_index, 1);
+        let first = state.find_active_index;
+        state.find_next();
+        drain(&mut state);
+        if state.find_match_count > 1 {
+            assert_ne!(state.find_active_index, first);
+        }
+        state.close_find();
+        drain(&mut state);
+        assert!(!state.find_open);
+        assert_eq!(state.find_match_count, 0);
+        assert_eq!(state.find_active_index, -1);
+
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("find-bar").is_none());
+        let (x, y) = rt.find("find-button").expect("find-button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.find_open);
+        assert!(rt.find("find-bar").is_some());
+        assert!(rt.find("find-bar-row").is_some());
+        assert!(rt.find("find-close").is_some());
+        let (x, y) = rt.find("find-close").expect("find-close");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(2.0 / 60.0);
+        assert!(!rt.state.find_open);
+        assert!(rt.find("find-bar").is_none());
     }
 
     #[test]
