@@ -4,27 +4,27 @@ Do not post this from the repo. Use it when asking the person to share a Windows
 
 ## Audience
 
-People who want a light Windows desktop browser with Settings actions that clear cookies and browsing data.
+People who want a light Windows desktop browser that keeps one running window for later URL launches.
 
 ## Title
 
-Rune Browser: clear cookies and browsing data from Settings
+Rune Browser: later launches open in the running window
 
 ## Announcement
 
-Rune Browser on Windows can clear cookies and broader browsing data from Settings Data. **Clear cookies** and **Clear browsing data** each ask for a second confirm. Cookies wipe first-party and third-party cookies for this profile and can sign you out of sites. Browsing data also removes cache, site storage, download history, autofill, passwords, WebView2 browsing history, and service workers. The same build still lists recent downloads with Ctrl+J, opens the print dialog with Ctrl+P, finds text on the current page with Ctrl+F, lets you pick a tracking-prevention level, asks where to save each file when that switch is on, registers as a Windows default-browser candidate, and installs first-party extensions from a local folder or a `.rune-ext.zip`. Try a tagged GitHub Release or `rune dev` from the repo.
+Rune Browser on Windows keeps one running window. A later launch writes its URL into the profile `handoff/` folder and exits, then the open window opens HTTP(S), `file://`, and local HTML paths in a tab. Other payloads stay ignored. A later launch with no URL pings the running instance. The first process holds `instance.lock` in `%LOCALAPPDATA%\rune-browser`. The same build still clears cookies from Settings Data, lists recent downloads with Ctrl+J, opens the print dialog with Ctrl+P, finds text on the current page with Ctrl+F, lets you pick a tracking-prevention level, asks where to save each file when that switch is on, registers as a Windows default-browser candidate, and installs first-party extensions from a local folder or a `.rune-ext.zip`. Try a tagged GitHub Release or `rune dev` from the repo.
 
 ## Short
 
-Rune Browser on Windows clears cookies or broader browsing data from Settings Data. Both actions ask for a second confirm and wipe first-party cookies. Try a tagged GitHub Release or `rune dev` from the repo.
+Rune Browser on Windows hands a later launch URL to the running window. HTTP(S), `file://`, and local HTML paths open in a tab. Try a tagged GitHub Release or `rune dev` from the repo.
 
 ## Longer
 
-Rune Browser is a light desktop browser built with Rune and WebView2. Settings Data has **Clear cookies** and **Clear browsing data**. Each button asks for a confirm before it runs. **Clear cookies** uses WebView2 `DeleteAllCookies` and `ClearBrowsingData` for cookies, covering first-party and third-party cookies for this profile. **Clear browsing data** also clears cache, site storage, download history, autofill, passwords, WebView2 browsing history, and service workers. Status text after the clear notes that sites may sign you out.
+Rune Browser is a light desktop browser built with Rune and WebView2. The first desktop process holds `instance.lock` in the profile folder. A later process writes the launch URL into `handoff/` and exits. The running window drains those files, opens HTTP(S), `file://`, and local HTML paths in a tab, and ignores other payloads such as `javascript:` URLs. A blank new tab takes the URL; otherwise the window opens another tab. A later launch with no URL writes an empty handoff as a ping.
 
-These Data actions delete stored cookies for this profile. Tracking prevention stays a separate Privacy control with None, Basic, Balanced, and Strict. Clear history and Clear bookmarks stay as separate Data actions.
+This handoff pairs with Windows default-browser registration. Settings General still opens Default apps so you can pick Rune Browser. Command-line URLs on the first launch still open after session restore.
 
-Settings split into General, Appearance, Privacy, Data, Advanced, and Extensions. General covers homepage, new-tab and startup behavior, search presets, an optional downloads folder, Ask where to save each file, and Windows default-browser registration. Appearance keeps System / Light / Dark, default zoom from 50% to 200%, and font-size presets. Privacy covers ad-block, cosmetic hiding, HTTPS-only mode, block pop-ups, and tracking prevention. Advanced refreshes filter lists. Extensions install from a local folder or `.rune-ext.zip`. Ctrl+F opens find in page. Ctrl+P opens the print dialog. Ctrl+J opens the downloads shelf.
+Settings split into General, Appearance, Privacy, Data, Advanced, and Extensions. General covers homepage, new-tab and startup behavior, search presets, an optional downloads folder, Ask where to save each file, and Windows default-browser registration. Appearance keeps System / Light / Dark, default zoom from 50% to 200%, and font-size presets. Privacy covers ad-block, cosmetic hiding, HTTPS-only mode, block pop-ups, and tracking prevention. Data can clear history, bookmarks, cookies, or browsing data. Advanced refreshes filter lists. Extensions install from a local folder or `.rune-ext.zip`. Ctrl+F opens find in page. Ctrl+P opens the print dialog. Ctrl+J opens the downloads shelf.
 
 Download a Windows x64 binary from GitHub Releases, or run `rune dev` in this repo. Profile data stays in `%LOCALAPPDATA%\rune-browser`.
 
