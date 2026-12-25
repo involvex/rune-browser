@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Features
+- feat(browser): add a downloads shelf
 - feat(browser): add print
 - feat(browser): add find in page
 

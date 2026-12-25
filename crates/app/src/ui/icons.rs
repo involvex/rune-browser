@@ -44,3 +44,10 @@ pub static RIBBON: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M3.2 2.3H9.3V13.7L6.25 11.5L3.2 13.7Z" stroke="currentColor" stroke-linejoin="round"/><path d="M9.3 4.2H12.8V13.7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+/// Down arrow into a tray for the downloads shelf.
+pub static DOWNLOAD: Icon = Icon {
+    name: "rune-download",
+    view: 16.0,
+    body: r#"<path d="M8 2.4V10.2M5.2 7.6L8 10.4L10.8 7.6" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.2 12.8H12.8" stroke="currentColor" stroke-linecap="round"/>"#,
+};

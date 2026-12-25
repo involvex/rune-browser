@@ -8,7 +8,8 @@ use adblock::AdBlocker;
 use rune::{NativeView, Waker};
 
 use crate::{
-    BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, TabId, TrackingPreventionLevel,
+    BrowserEngine, ContextMenuEntry, DownloadStatus, EngineCommand, EngineEvent, TabId,
+    TrackingPreventionLevel,
 };
 
 #[derive(Default)]
@@ -48,6 +49,7 @@ pub struct MockEngine {
     pub cookies_cleared: u32,
     pub browsing_data_cleared: u32,
     pub prints_requested: u32,
+    next_download_id: u64,
 }
 
 impl Default for MockEngine {
@@ -77,6 +79,7 @@ impl MockEngine {
             cookies_cleared: 0,
             browsing_data_cleared: 0,
             prints_requested: 0,
+            next_download_id: 1,
         }
     }
 
@@ -90,6 +93,44 @@ impl MockEngine {
         self.push(EngineEvent::WebMessage {
             tab,
             json: json.into(),
+        });
+    }
+
+    /// Push a fake download update for headless tests. Returns the download id.
+    pub fn inject_download(
+        &mut self,
+        tab: TabId,
+        url: impl Into<String>,
+        path: impl Into<String>,
+        status: DownloadStatus,
+    ) -> u64 {
+        let id = self.next_download_id;
+        self.next_download_id = self.next_download_id.saturating_add(1);
+        self.push(EngineEvent::DownloadUpdated {
+            id,
+            tab,
+            url: url.into(),
+            path: path.into(),
+            status,
+        });
+        id
+    }
+
+    /// Push another update for an existing fake download.
+    pub fn inject_download_update(
+        &mut self,
+        id: u64,
+        tab: TabId,
+        url: impl Into<String>,
+        path: impl Into<String>,
+        status: DownloadStatus,
+    ) {
+        self.push(EngineEvent::DownloadUpdated {
+            id,
+            tab,
+            url: url.into(),
+            path: path.into(),
+            status,
         });
     }
 
@@ -606,5 +647,40 @@ mod tests {
         assert_eq!(engine.prints_requested(), 1);
         engine.send(EngineCommand::Print { tab });
         assert_eq!(engine.prints_requested(), 2);
+    }
+
+    #[test]
+    fn inject_download_emits_updates() {
+        let mut engine = MockEngine::new();
+        let tab = TabId(1);
+        let id = engine.inject_download(
+            tab,
+            "https://example.com/report.pdf",
+            r"C:\Downloads\report.pdf",
+            DownloadStatus::InProgress,
+        );
+        engine.inject_download_update(
+            id,
+            tab,
+            "https://example.com/report.pdf",
+            r"C:\Downloads\report.pdf",
+            DownloadStatus::Completed,
+        );
+        let events = engine.drain_events();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            events[0],
+            EngineEvent::DownloadUpdated {
+                status: DownloadStatus::InProgress,
+                ..
+            }
+        ));
+        assert!(matches!(
+            events[1],
+            EngineEvent::DownloadUpdated {
+                status: DownloadStatus::Completed,
+                ..
+            }
+        ));
     }
 }
