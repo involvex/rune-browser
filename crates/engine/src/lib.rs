@@ -24,6 +24,15 @@ pub use mock::MockEngine;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TabId(pub u64);
 
+/// Lifecycle of a download the engine is tracking for the shelf.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DownloadStatus {
+    InProgress,
+    #[default]
+    Completed,
+    Interrupted,
+}
+
 /// WebView2 tracking-prevention level. Default Balanced matches the runtime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TrackingPreventionLevel {
@@ -195,6 +204,15 @@ pub enum EngineEvent {
         tab: TabId,
         match_count: i32,
         active_index: i32,
+    },
+    /// A download started, progressed to a new path, or finished.
+    /// `id` is unique for this engine process.
+    DownloadUpdated {
+        id: u64,
+        tab: TabId,
+        url: String,
+        path: String,
+        status: DownloadStatus,
     },
 }
 

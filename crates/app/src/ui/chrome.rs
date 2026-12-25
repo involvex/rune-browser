@@ -181,6 +181,16 @@ pub fn toolbar(s: &State, k: &Kit) -> El {
                 .key("bookmarks-button"),
         )
         .child(
+            IconButton::new(&icons::DOWNLOAD)
+                .variant(IconButtonVariant::Ghost)
+                .label("Downloads")
+                .help("Downloads")
+                .pressed(s.pane == crate::SidebarPane::Downloads)
+                .on_press(|s: &mut State| s.toggle_pane(crate::SidebarPane::Downloads))
+                .build(k)
+                .key("downloads-button"),
+        )
+        .child(
             IconButton::new(&icons::GEAR)
                 .variant(IconButtonVariant::Ghost)
                 .label("Settings")
@@ -315,6 +325,7 @@ pub fn content(s: &State, k: &Kit) -> El {
         crate::SidebarPane::Settings => crate::ui::settings::pane(s, k),
         crate::SidebarPane::History => crate::ui::library::history_pane(s, k),
         crate::SidebarPane::Bookmarks => crate::ui::library::bookmarks_pane(s, k),
+        crate::SidebarPane::Downloads => crate::ui::library::downloads_pane(s, k),
         crate::SidebarPane::None => {
             if s.active_tab().map(|t| t.is_new_tab).unwrap_or(true) {
                 crate::ui::new_tab::page(s, k)

@@ -1,4 +1,4 @@
-//! Disk-backed browser profile: settings, open tabs, history, bookmarks, and filter lists.
+//! Disk-backed browser profile: settings, open tabs, history, bookmarks, downloads, and filter lists.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub const PROFILE_FILE: &str = "profile.json";
 pub const MAX_HISTORY: usize = 1_000;
+pub const MAX_DOWNLOADS: usize = 100;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -19,6 +20,8 @@ pub struct Profile {
     pub history: Vec<HistoryEntry>,
     #[serde(default)]
     pub bookmarks: Vec<Bookmark>,
+    #[serde(default)]
+    pub downloads: Vec<DownloadEntry>,
     #[serde(default)]
     pub filter_lists: Vec<StoredFilterList>,
     #[serde(default)]
@@ -44,6 +47,48 @@ pub struct StoredExtension {
     /// Unsupported Chrome-manifest parts that were not loaded.
     #[serde(default)]
     pub load_warnings: Vec<String>,
+}
+
+/// One recent download recorded for the in-app shelf.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadEntry {
+    pub id: u64,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub status: DownloadStatus,
+    #[serde(default)]
+    pub finished_at_ms: u64,
+}
+
+/// Persisted download status. In-progress rows become interrupted on load.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadStatus {
+    InProgress,
+    #[default]
+    Completed,
+    Interrupted,
+}
+
+impl DownloadStatus {
+    pub fn from_engine(status: engine::DownloadStatus) -> Self {
+        match status {
+            engine::DownloadStatus::InProgress => Self::InProgress,
+            engine::DownloadStatus::Completed => Self::Completed,
+            engine::DownloadStatus::Interrupted => Self::Interrupted,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InProgress => "Downloading",
+            Self::Completed => "Completed",
+            Self::Interrupted => "Interrupted",
+        }
+    }
 }
 
 /// Chrome palette. `system` follows the OS appearance.
@@ -548,6 +593,7 @@ pub fn import_profile_json(text: &str) -> Result<Profile, String> {
         profile.settings.search_preset = SearchEnginePreset::DuckDuckGo;
     }
     profile.settings.default_zoom_percent = clamp_zoom(profile.settings.default_zoom_percent);
+    profile.downloads = normalize_downloads(profile.downloads);
     Ok(profile)
 }
 
@@ -599,6 +645,24 @@ pub fn now_ms() -> u64 {
 pub fn is_recordable_url(url: &str) -> bool {
     let url = url.trim();
     !url.is_empty() && url != "about:blank" && !url.starts_with("about:")
+}
+
+/// Keep the newest downloads and turn leftover in-progress rows into interrupted.
+pub fn normalize_downloads(mut downloads: Vec<DownloadEntry>) -> Vec<DownloadEntry> {
+    for entry in &mut downloads {
+        if entry.status == DownloadStatus::InProgress {
+            entry.status = DownloadStatus::Interrupted;
+        }
+    }
+    if downloads.len() > MAX_DOWNLOADS {
+        let skip = downloads.len() - MAX_DOWNLOADS;
+        downloads.drain(..skip);
+    }
+    downloads
+}
+
+pub fn download_file_name(path: &str) -> String {
+    engine::download_file_name(path)
 }
 
 pub fn matches_query(title: &str, url: &str, query: &str) -> bool {
@@ -688,6 +752,13 @@ mod tests {
                 title: "Example".into(),
                 created_at_ms: 11,
             }],
+            downloads: vec![DownloadEntry {
+                id: 1,
+                url: "https://example.com/report.pdf".into(),
+                path: r"C:\Downloads\report.pdf".into(),
+                status: DownloadStatus::Completed,
+                finished_at_ms: 12,
+            }],
             filter_lists: default_filter_lists(),
             extensions: Vec::new(),
         };
@@ -721,6 +792,7 @@ mod tests {
             TrackingPreventionLevel::Balanced
         );
         assert!(parsed.extensions.is_empty());
+        assert!(parsed.downloads.is_empty());
         let legacy_ext = r#"{"extensions":[{"id":"ext-1","name":"Hello","version":"1.0.0","install_path":"C:\\ext"}]}"#;
         let parsed_ext: Profile = serde_json::from_str(legacy_ext).expect("legacy extension");
         assert_eq!(parsed_ext.extensions.len(), 1);
@@ -812,6 +884,7 @@ mod tests {
             parsed.settings.tracking_prevention_level,
             TrackingPreventionLevel::Balanced
         );
+        assert!(parsed.downloads.is_empty());
 
         let bad_search = r#"{"settings":{"search_engine_url":"not-a-template"}}"#;
         let parsed = import_profile_json(bad_search).expect("bad search");
@@ -820,5 +893,34 @@ mod tests {
             parsed.settings.search_preset,
             SearchEnginePreset::DuckDuckGo
         );
+    }
+
+    #[test]
+    fn normalize_downloads_interrupts_in_progress_and_caps() {
+        let mut downloads = vec![DownloadEntry {
+            id: 1,
+            url: "https://example.com/a.bin".into(),
+            path: r"C:\Downloads\a.bin".into(),
+            status: DownloadStatus::InProgress,
+            finished_at_ms: 0,
+        }];
+        for id in 2..=(MAX_DOWNLOADS as u64 + 2) {
+            downloads.push(DownloadEntry {
+                id,
+                url: format!("https://example.com/{id}.bin"),
+                path: format!(r"C:\Downloads\{id}.bin"),
+                status: DownloadStatus::Completed,
+                finished_at_ms: id,
+            });
+        }
+        let normalized = normalize_downloads(downloads);
+        assert_eq!(normalized.len(), MAX_DOWNLOADS);
+        assert_eq!(normalized[0].id, 3);
+        assert!(
+            normalized
+                .iter()
+                .all(|entry| entry.status != DownloadStatus::InProgress)
+        );
+        assert_eq!(download_file_name(r"C:\Downloads\report.pdf"), "report.pdf");
     }
 }

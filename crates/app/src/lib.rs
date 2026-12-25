@@ -15,8 +15,8 @@ use engine::{BrowserEngine, ContextMenuEntry, EngineCommand, EngineEvent, MockEn
 use rune::{AppSpec, Key, KeyEvent, NativeView, TextEdit, Tx, Waker};
 
 pub use profile::{
-    Bookmark, FilterRefreshInterval, FontSizeChoice, HistoryEntry, NewTabBehavior,
-    SearchEnginePreset, StartupBehavior, StoredExtension, StoredFilterList,
+    Bookmark, DownloadEntry, DownloadStatus, FilterRefreshInterval, FontSizeChoice, HistoryEntry,
+    NewTabBehavior, SearchEnginePreset, StartupBehavior, StoredExtension, StoredFilterList,
     TrackingPreventionLevel, default_profile_dir,
 };
 pub use ui::TITLEBAR_H;
@@ -63,7 +63,18 @@ pub enum SidebarPane {
     Settings,
     History,
     Bookmarks,
+    Downloads,
 }
+
+/// Whether a shelf action should open the file or reveal its folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadOpen {
+    File,
+    Folder,
+}
+
+/// Desktop callback that opens a downloaded file or its folder.
+pub type DownloadOpenFn = fn(&Path, DownloadOpen) -> Result<(), String>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -183,6 +194,12 @@ pub struct State {
     committed_search: String,
     pub history: Vec<HistoryEntry>,
     pub bookmarks: Vec<Bookmark>,
+    pub downloads: Vec<DownloadEntry>,
+    next_download_id: u64,
+    download_engine_ids: HashMap<u64, u64>,
+    download_open: Option<DownloadOpenFn>,
+    /// Headless record of open-file / open-folder actions when no desktop opener is attached.
+    pub opened_downloads: Vec<(DownloadOpen, String)>,
     pub library_query: TextEdit,
     pub filter_lists: Vec<StoredFilterList>,
     pub filter_list_draft: TextEdit,
@@ -256,6 +273,11 @@ impl State {
             committed_search: DEFAULT_SEARCH.into(),
             history: Vec::new(),
             bookmarks: Vec::new(),
+            downloads: Vec::new(),
+            next_download_id: 1,
+            download_engine_ids: HashMap::new(),
+            download_open: None,
+            opened_downloads: Vec::new(),
             library_query: TextEdit::new(""),
             filter_lists: profile::default_filter_lists(),
             filter_list_draft: TextEdit::new(""),
@@ -954,6 +976,97 @@ impl State {
         self.persist_if_changed();
     }
 
+    pub fn attach_download_open(&mut self, open: DownloadOpenFn) {
+        self.download_open = Some(open);
+    }
+
+    pub fn clear_downloads(&mut self) {
+        if self.downloads.is_empty() {
+            return;
+        }
+        self.downloads.clear();
+        self.persist_if_changed();
+    }
+
+    pub fn open_download_file(&mut self, id: u64) {
+        self.open_download(id, DownloadOpen::File);
+    }
+
+    pub fn open_download_folder(&mut self, id: u64) {
+        self.open_download(id, DownloadOpen::Folder);
+    }
+
+    fn open_download(&mut self, id: u64, kind: DownloadOpen) {
+        let Some(entry) = self.downloads.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        if kind == DownloadOpen::File && entry.status != DownloadStatus::Completed {
+            self.engine_error = Some("That download is not finished yet.".into());
+            return;
+        }
+        if entry.path.is_empty() {
+            self.engine_error = Some("That download has no file path yet.".into());
+            return;
+        }
+        let path = PathBuf::from(&entry.path);
+        if let Some(open) = self.download_open {
+            match open(&path, kind) {
+                Ok(()) => self.engine_error = None,
+                Err(err) => self.engine_error = Some(err),
+            }
+            return;
+        }
+        self.opened_downloads
+            .push((kind, path.to_string_lossy().into_owned()));
+        self.engine_error = None;
+    }
+
+    fn record_download(
+        &mut self,
+        engine_id: u64,
+        url: String,
+        path: String,
+        status: engine::DownloadStatus,
+    ) {
+        let status = DownloadStatus::from_engine(status);
+        let local_id = if let Some(local) = self.download_engine_ids.get(&engine_id).copied() {
+            local
+        } else {
+            let local = self.next_download_id;
+            self.next_download_id = self.next_download_id.saturating_add(1);
+            self.download_engine_ids.insert(engine_id, local);
+            local
+        };
+        if let Some(entry) = self.downloads.iter_mut().find(|entry| entry.id == local_id) {
+            entry.url = url;
+            if !path.is_empty() {
+                entry.path = path;
+            }
+            if entry.status != status {
+                entry.status = status;
+                if status != DownloadStatus::InProgress {
+                    entry.finished_at_ms = profile::now_ms();
+                }
+            }
+        } else {
+            self.downloads.push(DownloadEntry {
+                id: local_id,
+                url,
+                path,
+                status,
+                finished_at_ms: if status == DownloadStatus::InProgress {
+                    0
+                } else {
+                    profile::now_ms()
+                },
+            });
+            if self.downloads.len() > profile::MAX_DOWNLOADS {
+                self.downloads.remove(0);
+            }
+        }
+        self.persist_if_changed();
+    }
+
     pub fn clear_cookies(&mut self) {
         self.engine.clear_cookies();
         self.settings_profile_error = None;
@@ -1430,6 +1543,15 @@ impl State {
             .set_paused_hosts(self.settings.paused_hosts.clone());
         self.history = saved.history;
         self.bookmarks = saved.bookmarks;
+        self.downloads = profile::normalize_downloads(saved.downloads);
+        self.next_download_id = self
+            .downloads
+            .iter()
+            .map(|entry| entry.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.download_engine_ids.clear();
         self.filter_lists = profile::normalize_filter_lists(saved.filter_lists);
         self.extensions = saved.extensions;
         match self.settings.startup_behavior {
@@ -1545,6 +1667,7 @@ impl State {
             },
             history: self.history.clone(),
             bookmarks: self.bookmarks.clone(),
+            downloads: self.downloads.clone(),
             filter_lists: self.filter_lists.clone(),
             extensions: self.extensions.clone(),
         }
@@ -1735,6 +1858,15 @@ impl State {
                         self.find_match_count = match_count;
                         self.find_active_index = active_index;
                     }
+                }
+                EngineEvent::DownloadUpdated {
+                    id,
+                    url,
+                    path,
+                    status,
+                    ..
+                } => {
+                    self.record_download(id, url, path, status);
                 }
             }
         }
@@ -2415,6 +2547,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.toggle_pane(SidebarPane::Bookmarks);
         return true;
     }
+    if ev.is_command('j') {
+        s.toggle_pane(SidebarPane::Downloads);
+        return true;
+    }
     false
 }
 
@@ -2502,6 +2638,7 @@ mod tests {
         assert!(rt.find("bookmark-button").is_some());
         assert!(rt.find("history-button").is_some());
         assert!(rt.find("bookmarks-button").is_some());
+        assert!(rt.find("downloads-button").is_some());
         assert!(rt.find("find-button").is_some());
         assert!(rt.find("new-tab-page").is_some());
         assert!(rt.find("find-bar").is_none());
@@ -2566,6 +2703,64 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.engine.prints_requested(), 2);
         assert!(rt.state.engine_error.is_none());
+    }
+
+    #[test]
+    fn downloads_shelf_lists_and_opens_recent_files() {
+        let mut state = State::default();
+        state.apply_events(vec![engine::EngineEvent::DownloadUpdated {
+            id: 1,
+            tab: engine::TabId(1),
+            url: "https://example.com/report.pdf".into(),
+            path: r"C:\Downloads\report.pdf".into(),
+            status: engine::DownloadStatus::Completed,
+        }]);
+        assert_eq!(state.downloads.len(), 1);
+        assert_eq!(state.downloads[0].path, r"C:\Downloads\report.pdf");
+        assert_eq!(state.downloads[0].status, DownloadStatus::Completed);
+
+        state.pane = SidebarPane::Downloads;
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("downloads-pane").is_some());
+        assert!(rt.find("download-row-1").is_some());
+        assert!(rt.find("download-open-1").is_some());
+        assert!(rt.find("download-folder-1").is_some());
+
+        rt.state.open_download_file(1);
+        rt.state.open_download_folder(1);
+        assert_eq!(
+            rt.state.opened_downloads,
+            vec![
+                (DownloadOpen::File, r"C:\Downloads\report.pdf".into()),
+                (DownloadOpen::Folder, r"C:\Downloads\report.pdf".into()),
+            ]
+        );
+
+        rt.state.clear_downloads();
+        assert!(rt.state.downloads.is_empty());
+    }
+
+    #[test]
+    fn downloads_persist_across_restarts() {
+        let dir = temp_profile_dir("downloads");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        state.apply_events(vec![engine::EngineEvent::DownloadUpdated {
+            id: 7,
+            tab: engine::TabId(1),
+            url: "https://example.com/photo.png".into(),
+            path: r"C:\Downloads\photo.png".into(),
+            status: engine::DownloadStatus::InProgress,
+        }]);
+        state.persist_if_changed();
+
+        let mut restored = State::default();
+        restored.enable_persistence(dir.clone());
+        assert_eq!(restored.downloads.len(), 1);
+        assert_eq!(restored.downloads[0].path, r"C:\Downloads\photo.png");
+        assert_eq!(restored.downloads[0].status, DownloadStatus::Interrupted);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

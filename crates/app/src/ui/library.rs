@@ -2,7 +2,7 @@ use rune::{El, ScrollSpec, TextStyle, col, row, text};
 use rune_kit::{Button, IconButton, IconButtonVariant, Kit, ListRow, TextInput, glyphs};
 
 use crate::State;
-use crate::profile::{format_visited, matches_query, now_ms};
+use crate::profile::{DownloadStatus, download_file_name, format_visited, matches_query, now_ms};
 
 const FONT_TITLE: TextStyle = TextStyle::new(18.0, 620.0).lh(24.0);
 const FONT_UI: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
@@ -104,6 +104,95 @@ pub fn bookmarks_pane(s: &State, k: &Kit) -> El {
     }
 
     library_shell(k, "bookmarks-pane", "Bookmarks", s, list, None)
+}
+
+pub fn downloads_pane(s: &State, k: &Kit) -> El {
+    let query = s.library_query.text.as_str();
+    let now = now_ms();
+    let mut list = col().key("downloads-list").w_full().gap(4.0);
+    let mut shown = 0usize;
+    for entry in s.downloads.iter().rev() {
+        let name = download_file_name(&entry.path);
+        let title = if name == "download" && entry.path.is_empty() {
+            if entry.url.is_empty() {
+                "Download".to_string()
+            } else {
+                entry.url.clone()
+            }
+        } else {
+            name
+        };
+        if !matches_query(&title, &entry.path, query) && !matches_query(&title, &entry.url, query) {
+            continue;
+        }
+        let id = entry.id;
+        let can_open = entry.status == DownloadStatus::Completed && !entry.path.is_empty();
+        let can_folder = !entry.path.is_empty();
+        let when = if entry.finished_at_ms == 0 {
+            entry.status.label().to_string()
+        } else {
+            format!(
+                "{} · {}",
+                entry.status.label(),
+                format_visited(entry.finished_at_ms, now)
+            )
+        };
+        let description = if entry.path.is_empty() {
+            format!("{when} · {}", entry.url)
+        } else {
+            format!("{when} · {}", entry.path)
+        };
+        let mut actions = row().gap(2.0).center_y();
+        if can_open {
+            actions = actions.child(
+                Button::new("Open")
+                    .on_press(move |s: &mut State| s.open_download_file(id))
+                    .build(k)
+                    .key(format!("download-open-{id}")),
+            );
+        }
+        if can_folder {
+            actions = actions.child(
+                Button::new("Folder")
+                    .on_press(move |s: &mut State| s.open_download_folder(id))
+                    .build(k)
+                    .key(format!("download-folder-{id}")),
+            );
+        }
+        list = list.child(
+            ListRow::new(title)
+                .key(format!("download-row-{id}"))
+                .description(description)
+                .trailing(actions)
+                .build(k),
+        );
+        shown += 1;
+    }
+    if shown == 0 {
+        list = list.child(
+            text(if s.downloads.is_empty() {
+                "Files you download will show up here."
+            } else {
+                "No downloads match that filter."
+            })
+            .font(FONT_UI)
+            .color(k.c.text_muted),
+        );
+    }
+
+    library_shell(
+        k,
+        "downloads-pane",
+        "Downloads",
+        s,
+        list,
+        Some(
+            Button::new("Clear downloads")
+                .on_press(|s: &mut State| s.clear_downloads())
+                .build(k)
+                .key("downloads-clear"),
+        ),
+    )
 }
 
 fn library_shell(

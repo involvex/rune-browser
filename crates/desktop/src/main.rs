@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod default_browser;
+mod downloads;
 mod instance;
 
 use std::sync::{Arc, Mutex};
@@ -55,6 +56,7 @@ fn main() {
                 default_browser::open_default_apps_settings,
                 default_browser::current_status,
             );
+            state.attach_download_open(downloads::open_download);
             state
         })
         .titlebar(rune::Titlebar::new(rune_browser::TITLEBAR_H))

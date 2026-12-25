@@ -20,19 +20,21 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
     COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE,
     COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-    COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL,
-    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
-    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+    COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST, CreateCoreWebView2EnvironmentWithOptions,
     ICoreWebView2, ICoreWebView2_2, ICoreWebView2_4, ICoreWebView2_11, ICoreWebView2_13,
     ICoreWebView2_16, ICoreWebView2_28, ICoreWebView2Controller, ICoreWebView2CookieManager,
-    ICoreWebView2DownloadStartingEventArgs, ICoreWebView2Environment, ICoreWebView2Environment9,
-    ICoreWebView2Environment15, ICoreWebView2Find, ICoreWebView2Profile2, ICoreWebView2Profile3,
+    ICoreWebView2DownloadOperation, ICoreWebView2DownloadStartingEventArgs,
+    ICoreWebView2Environment, ICoreWebView2Environment9, ICoreWebView2Environment15,
+    ICoreWebView2Find, ICoreWebView2Profile2, ICoreWebView2Profile3,
 };
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, ClearBrowsingDataCompletedHandler,
@@ -42,8 +44,8 @@ use webview2_com::{
     ExecuteScriptCompletedHandler, FindActiveMatchIndexChangedEventHandler,
     FindMatchCountChangedEventHandler, FindStartCompletedHandler, HistoryChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler,
+    NewWindowRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, RECT, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
@@ -59,9 +61,9 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR};
 
 use crate::{
-    BrowserEngine, ContextMenuEntry, DownloadStartPlan, EngineCommand, EngineEvent, TabId,
-    TrackingPreventionLevel, font_size_script, plan_download_start, should_block_http_navigation,
-    should_open_new_tab,
+    BrowserEngine, ContextMenuEntry, DownloadStartPlan, DownloadStatus, EngineCommand, EngineEvent,
+    TabId, TrackingPreventionLevel, font_size_script, plan_download_start,
+    should_block_http_navigation, should_open_new_tab,
 };
 
 struct Shared {
@@ -85,6 +87,7 @@ struct Shared {
     cookies_cleared: RefCell<u32>,
     browsing_data_cleared: RefCell<u32>,
     prints_requested: RefCell<u32>,
+    next_download_id: RefCell<u64>,
 }
 
 impl Shared {
@@ -170,6 +173,7 @@ impl WebView2Engine {
                 cookies_cleared: RefCell::new(0),
                 browsing_data_cleared: RefCell::new(0),
                 prints_requested: RefCell::new(0),
+                next_download_id: RefCell::new(1),
             }),
             pending_create: Vec::new(),
         })
@@ -553,6 +557,9 @@ impl WebView2Engine {
                         &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                             let Some(args) = args else { return Ok(()) };
                             apply_download_start(&args, &dl_shared, dl_hwnd);
+                            if !download_is_cancelled(&args) {
+                                track_download(tab, &args, &dl_shared);
+                            }
                             Ok(())
                         })),
                         &mut token,
@@ -1177,6 +1184,95 @@ fn apply_download_start(
                 }
             }
         }
+    }
+}
+
+fn download_is_cancelled(args: &ICoreWebView2DownloadStartingEventArgs) -> bool {
+    let mut cancel = BOOL(0);
+    // SAFETY: `args` is the live DownloadStarting args on the UI thread.
+    unsafe {
+        if args.Cancel(&mut cancel).is_err() {
+            return false;
+        }
+    }
+    cancel.as_bool()
+}
+
+fn track_download(tab: TabId, args: &ICoreWebView2DownloadStartingEventArgs, shared: &Rc<Shared>) {
+    // SAFETY: `args` is the live DownloadStarting args on the UI thread.
+    let Ok(operation) = (unsafe { args.DownloadOperation() }) else {
+        return;
+    };
+    let id = {
+        let next = *shared.next_download_id.borrow();
+        *shared.next_download_id.borrow_mut() = next.saturating_add(1);
+        next
+    };
+    emit_download(tab, id, &operation, shared);
+    let status = download_status(&operation);
+    if status != DownloadStatus::InProgress {
+        return;
+    }
+    let state_shared = Rc::clone(shared);
+    let mut token = 0i64;
+    // SAFETY: `operation` is the live download from DownloadStarting on the UI thread.
+    unsafe {
+        if operation
+            .add_StateChanged(
+                &StateChangedEventHandler::create(Box::new(move |op, _| {
+                    let Some(op) = op else { return Ok(()) };
+                    emit_download(tab, id, &op, &state_shared);
+                    Ok(())
+                })),
+                &mut token,
+            )
+            .is_err()
+        {
+            // The shelf still shows the start event if completion updates cannot subscribe.
+        }
+    }
+}
+
+fn emit_download(tab: TabId, id: u64, operation: &ICoreWebView2DownloadOperation, shared: &Shared) {
+    // SAFETY: `operation` is a live download on the UI thread.
+    let url = unsafe {
+        uri_of(|| {
+            let mut uri = PWSTR::null();
+            operation.Uri(&mut uri)?;
+            Ok(uri)
+        })
+    };
+    // SAFETY: `operation` is a live download on the UI thread.
+    let path = unsafe {
+        uri_of(|| {
+            let mut result = PWSTR::null();
+            operation.ResultFilePath(&mut result)?;
+            Ok(result)
+        })
+    };
+    shared.push(EngineEvent::DownloadUpdated {
+        id,
+        tab,
+        url,
+        path,
+        status: download_status(operation),
+    });
+}
+
+fn download_status(operation: &ICoreWebView2DownloadOperation) -> DownloadStatus {
+    let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+    // SAFETY: `operation` is a live download on the UI thread.
+    unsafe {
+        if operation.State(&mut state).is_err() {
+            return DownloadStatus::InProgress;
+        }
+    }
+    if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+        DownloadStatus::Completed
+    } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+        DownloadStatus::Interrupted
+    } else {
+        DownloadStatus::InProgress
     }
 }
 
