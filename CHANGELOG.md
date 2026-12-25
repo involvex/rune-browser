@@ -7,6 +7,9 @@
 - feat(browser): add print
 - feat(browser): add find in page
 
+### Docs
+- docs(share): draft the default-browser registration announcement
+
 ## [0.1.4] - 2026-12-25
 
 ### Features
