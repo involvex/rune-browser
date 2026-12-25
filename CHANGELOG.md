@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4] - 2026-12-25
+
+### Features
+- feat(desktop): hand default-browser URLs to the running instance
+
+### Docs
+- docs(android): re-check NativeView still unbacked on Rune dev
+
 ## [Unreleased]
 
 ### Features
