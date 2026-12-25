@@ -529,6 +529,15 @@ impl State {
         self.engine.send(cmd);
     }
 
+    /// Open the print dialog for the active tab.
+    pub fn print_active(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        self.engine
+            .send(EngineCommand::Print { tab: TabId(tab.id) });
+    }
+
     pub fn toggle_shield(&mut self) {
         self.shield_open = !self.shield_open;
         if self.shield_open {
@@ -2382,6 +2391,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.reload_or_stop();
         return true;
     }
+    if ev.is_command('p') {
+        s.print_active();
+        return true;
+    }
     if ev.mods.alt && ev.key == Key::Left {
         s.go_back();
         return true;
@@ -2535,6 +2548,24 @@ mod tests {
         rt.frame(2.0 / 60.0);
         assert!(!rt.state.find_open);
         assert!(rt.find("find-bar").is_none());
+    }
+
+    #[test]
+    fn print_opens_for_the_active_tab() {
+        let mut state = State::default();
+        state.open_tab(Some("https://example.com/watch".into()));
+        drain(&mut state);
+        assert_eq!(state.engine.prints_requested(), 0);
+        state.print_active();
+        drain(&mut state);
+        assert_eq!(state.engine.prints_requested(), 1);
+
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.state.print_active();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.engine.prints_requested(), 2);
+        assert!(rt.state.engine_error.is_none());
     }
 
     #[test]

@@ -47,6 +47,7 @@ pub struct MockEngine {
     pub tracking_prevention_level: TrackingPreventionLevel,
     pub cookies_cleared: u32,
     pub browsing_data_cleared: u32,
+    pub prints_requested: u32,
 }
 
 impl Default for MockEngine {
@@ -75,6 +76,7 @@ impl MockEngine {
             tracking_prevention_level: TrackingPreventionLevel::Balanced,
             cookies_cleared: 0,
             browsing_data_cleared: 0,
+            prints_requested: 0,
         }
     }
 
@@ -313,6 +315,10 @@ impl BrowserEngine for MockEngine {
             EngineCommand::FindStop { tab } => {
                 self.stop_find(tab);
             }
+            EngineCommand::Print { tab } => {
+                self.tab_mut(tab);
+                self.prints_requested = self.prints_requested.saturating_add(1);
+            }
         }
     }
 
@@ -404,6 +410,10 @@ impl BrowserEngine for MockEngine {
 
     fn browsing_data_cleared(&self) -> u32 {
         self.browsing_data_cleared
+    }
+
+    fn prints_requested(&self) -> u32 {
+        self.prints_requested
     }
 }
 
@@ -582,5 +592,19 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn print_records_the_request() {
+        let mut engine = MockEngine::new();
+        let tab = TabId(1);
+        engine.send(EngineCommand::Navigate {
+            tab,
+            url: "https://example.com/watch".into(),
+        });
+        engine.send(EngineCommand::Print { tab });
+        assert_eq!(engine.prints_requested(), 1);
+        engine.send(EngineCommand::Print { tab });
+        assert_eq!(engine.prints_requested(), 2);
     }
 }
