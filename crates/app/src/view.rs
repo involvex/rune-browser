@@ -43,6 +43,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(ui::chrome::tab_strip(s, k, viewport))
             .child(shield)
             .child(ui::chrome::progress_hairline(s, k));
+        if s.find_open {
+            body = body.child(ui::find::bar(s, k));
+        }
         ui::shield::overlay(s, k, &mut layer);
         ui::extensions_popup::overlay(s, k, &mut layer);
         if let Some(err) = &s.engine_error {

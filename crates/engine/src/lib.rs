@@ -115,6 +115,23 @@ pub enum EngineCommand {
         tab: TabId,
         items: Vec<ContextMenuEntry>,
     },
+    /// Start or refresh a find-in-page session. An empty `query` stops find.
+    FindStart {
+        tab: TabId,
+        query: String,
+    },
+    /// Move to the next find match. No-op when no session is active.
+    FindNext {
+        tab: TabId,
+    },
+    /// Move to the previous find match. No-op when no session is active.
+    FindPrevious {
+        tab: TabId,
+    },
+    /// Stop the find session and clear highlights.
+    FindStop {
+        tab: TabId,
+    },
 }
 
 /// Events the engine delivers back to the UI thread.
@@ -168,6 +185,12 @@ pub enum EngineEvent {
     ContextMenuItemSelected {
         tab: TabId,
         id: String,
+    },
+    /// Find-in-page match counts. `active_index` is 1-based, or `-1` when none.
+    FindResult {
+        tab: TabId,
+        match_count: i32,
+        active_index: i32,
     },
 }
 
