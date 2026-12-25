@@ -41,7 +41,7 @@
 
 ## Current work
 
-- See `ROADMAP.md`. Find in page, Print, the downloads shelf, the default-browser share draft, and the downloads save-as share draft are in `## Done`. `## Now` is empty. Remainder in `## Later`: Android spike/APK (gated) and the remaining share drafts. Third-party cookie spike is no-go on `webview2-com` 0.39.1 (CRUD-only CookieManager, no third-party policy). Android spike remains no-go: `NativeView` is an unbacked stub on the current pin and on current Rune `dev` (`e03219e`, re-checked 2026-12-23). Extensions are a first-party Rune API, not Chrome MV2/MV3 — the loader only translates `manifest.json` `content_scripts`, with no `chrome.*` shim.
+- See `ROADMAP.md`. Find in page, Print, the downloads shelf, the default-browser share draft, the downloads save-as share draft, and the tracking-prevention share draft are in `## Done`. `## Now` is empty. Remainder in `## Later`: Android spike/APK (gated) and the remaining share drafts. Third-party cookie spike is no-go on `webview2-com` 0.39.1 (CRUD-only CookieManager, no third-party policy). Android spike remains no-go: `NativeView` is an unbacked stub on the current pin and on current Rune `dev` (`e03219e`, re-checked 2026-12-23). Extensions are a first-party Rune API, not Chrome MV2/MV3 — the loader only translates `manifest.json` `content_scripts`, with no `chrome.*` shim.
 
 ## Skills
 
