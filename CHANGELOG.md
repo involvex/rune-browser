@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.5] - 2026-12-27
+
+### Features
+- feat(browser): add a downloads shelf
+- feat(browser): add print
+- feat(browser): add find in page
+
+### Docs
+- docs(share): draft the downloads shelf announcement
+- docs(share): draft the print announcement
+- docs(share): draft the find in page announcement
+- docs(share): draft the single-instance handoff announcement
+- docs(share): draft the clear cookies announcement
+- docs(share): draft the tracking-prevention announcement
+- docs(share): draft the downloads save-as announcement
+- docs(share): draft the default-browser registration announcement
+
 ## [Unreleased]
 
 ### Features
