@@ -8,6 +8,7 @@
 - feat(browser): add find in page
 
 ### Docs
+- docs(share): draft the downloads shelf announcement
 - docs(share): draft the print announcement
 - docs(share): draft the find in page announcement
 - docs(share): draft the single-instance URL handoff announcement

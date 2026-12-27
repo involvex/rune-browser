@@ -4,27 +4,29 @@ Do not post this from the repo. Use it when asking the person to share a Windows
 
 ## Audience
 
-People who want a light Windows desktop browser that can print the current page.
+People who want a light Windows desktop browser with a downloads shelf for recent files.
 
 ## Title
 
-Rune Browser: print the current page
+Rune Browser: recent downloads in a shelf
 
 ## Announcement
 
-Rune Browser on Windows prints the current page. Ctrl+P opens the WebView2 browser print dialog. Older WebView2 runtimes skip print and show an engine error. The same build still finds text on the current page with Ctrl+F, hands a later launch URL to the running window, clears cookies from Settings Data, lists recent downloads with Ctrl+J, lets you pick a tracking-prevention level, asks where to save each file when that switch is on, registers as a Windows default-browser candidate, and installs first-party extensions from a local folder or a `.rune-ext.zip`. Try a tagged GitHub Release or `rune dev` from the repo.
+Rune Browser on Windows lists recent downloads. Ctrl+J or the toolbar downloads button opens the shelf. Completed files stay in `profile.json` and can be opened or revealed in their folder. Leftover in-progress rows load as interrupted after a restart. Clear downloads empties the list. Save-as and folder download stay as they are. The same build still opens the print dialog with Ctrl+P, finds text on the current page with Ctrl+F, hands a later launch URL to the running window, clears cookies from Settings Data, lets you pick a tracking-prevention level, asks where to save each file when that switch is on, registers as a Windows default-browser candidate, and installs first-party extensions from a local folder or a `.rune-ext.zip`. Try a tagged GitHub Release or `rune dev` from the repo.
 
 ## Short
 
-Rune Browser on Windows opens the print dialog with Ctrl+P. Try a tagged GitHub Release or `rune dev` from the repo.
+Rune Browser on Windows lists recent downloads with Ctrl+J. Open a finished file or reveal its folder. Try a tagged GitHub Release or `rune dev` from the repo.
 
 ## Longer
 
-Rune Browser is a light desktop browser built with Rune and WebView2. Ctrl+P opens the print dialog for the active tab. The engine uses WebView2 `ICoreWebView2_16::ShowPrintUI` with the browser print dialog. Opening print again while that dialog is already showing does nothing extra. Older runtimes that lack that print API skip the dialog and surface an engine error.
+Rune Browser is a light desktop browser built with Rune and WebView2. Ctrl+J or the toolbar downloads button opens the downloads shelf. Each row shows the file name, status, and path or URL. Open works for a completed file. Folder reveals the file's directory. The shelf keeps the newest 100 downloads. Completed rows persist in `profile.json`. An in-progress row that is still listed after a restart loads as interrupted. Clear downloads empties the shelf; it does not delete the files on disk.
 
-Ctrl+F still finds text on the current page. A later launch with an HTTP(S), `file://`, or local HTML URL still opens in the running window.
+Downloads still auto-save to the chosen folder, or to the system Downloads folder when that setting is empty. When **Ask where to save each file** is on, each download still opens a Save dialog; cancel aborts.
 
-Settings split into General, Appearance, Privacy, Data, Advanced, and Extensions. General covers homepage, new-tab and startup behavior, search presets, an optional downloads folder, Ask where to save each file, and Windows default-browser registration. Appearance keeps System / Light / Dark, default zoom from 50% to 200%, and font-size presets. Privacy covers ad-block, cosmetic hiding, HTTPS-only mode, block pop-ups, and tracking prevention. Data can clear history, bookmarks, cookies, or browsing data. Advanced refreshes filter lists. Extensions install from a local folder or `.rune-ext.zip`. Ctrl+F opens find in page. Ctrl+J opens the downloads shelf.
+Ctrl+P still opens the print dialog. Ctrl+F still finds text on the current page.
+
+Settings split into General, Appearance, Privacy, Data, Advanced, and Extensions. General covers homepage, new-tab and startup behavior, search presets, an optional downloads folder, Ask where to save each file, and Windows default-browser registration. Appearance keeps System / Light / Dark, default zoom from 50% to 200%, and font-size presets. Privacy covers ad-block, cosmetic hiding, HTTPS-only mode, block pop-ups, and tracking prevention. Data can clear history, bookmarks, cookies, or browsing data. Advanced refreshes filter lists. Extensions install from a local folder or `.rune-ext.zip`. Ctrl+F opens find in page. Ctrl+P opens the print dialog.
 
 Download a Windows x64 binary from GitHub Releases, or run `rune dev` in this repo. Profile data stays in `%LOCALAPPDATA%\rune-browser`.
 
