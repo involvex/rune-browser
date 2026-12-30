@@ -996,6 +996,59 @@ impl State {
         self.open_download(id, DownloadOpen::Folder);
     }
 
+    /// Pause an in-progress download on the shelf.
+    pub fn pause_download(&mut self, id: u64) {
+        self.control_download(id, DownloadStatus::InProgress, |engine_id| {
+            EngineCommand::PauseDownload { id: engine_id }
+        });
+    }
+
+    /// Resume a paused download on the shelf.
+    pub fn resume_download(&mut self, id: u64) {
+        self.control_download(id, DownloadStatus::Paused, |engine_id| {
+            EngineCommand::ResumeDownload { id: engine_id }
+        });
+    }
+
+    /// Cancel an in-progress or paused download on the shelf.
+    pub fn cancel_download(&mut self, id: u64) {
+        let Some(entry) = self.downloads.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        if entry.status != DownloadStatus::InProgress && entry.status != DownloadStatus::Paused {
+            return;
+        }
+        let Some(engine_id) = self.engine_download_id(id) else {
+            return;
+        };
+        self.engine
+            .send(EngineCommand::CancelDownload { id: engine_id });
+    }
+
+    fn control_download(
+        &mut self,
+        id: u64,
+        required: DownloadStatus,
+        command: impl FnOnce(u64) -> EngineCommand,
+    ) {
+        let Some(entry) = self.downloads.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        if entry.status != required {
+            return;
+        }
+        let Some(engine_id) = self.engine_download_id(id) else {
+            return;
+        };
+        self.engine.send(command(engine_id));
+    }
+
+    fn engine_download_id(&self, local_id: u64) -> Option<u64> {
+        self.download_engine_ids
+            .iter()
+            .find_map(|(engine_id, mapped)| (*mapped == local_id).then_some(*engine_id))
+    }
+
     fn open_download(&mut self, id: u64, kind: DownloadOpen) {
         let Some(entry) = self.downloads.iter().find(|entry| entry.id == id) else {
             return;
@@ -1044,9 +1097,11 @@ impl State {
             }
             if entry.status != status {
                 entry.status = status;
-                if status != DownloadStatus::InProgress {
-                    entry.finished_at_ms = profile::now_ms();
-                }
+                entry.finished_at_ms = if download_is_active(status) {
+                    0
+                } else {
+                    profile::now_ms()
+                };
             }
         } else {
             self.downloads.push(DownloadEntry {
@@ -1054,7 +1109,7 @@ impl State {
                 url,
                 path,
                 status,
-                finished_at_ms: if status == DownloadStatus::InProgress {
+                finished_at_ms: if download_is_active(status) {
                     0
                 } else {
                     profile::now_ms()
@@ -2587,6 +2642,10 @@ fn is_extension_zip(path: &Path) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
 }
 
+fn download_is_active(status: DownloadStatus) -> bool {
+    matches!(status, DownloadStatus::InProgress | DownloadStatus::Paused)
+}
+
 fn sanitize_export_token(value: &str) -> String {
     let cleaned: String = value
         .chars()
@@ -2759,6 +2818,97 @@ mod tests {
         restored.enable_persistence(dir.clone());
         assert_eq!(restored.downloads.len(), 1);
         assert_eq!(restored.downloads[0].path, r"C:\Downloads\photo.png");
+        assert_eq!(restored.downloads[0].status, DownloadStatus::Interrupted);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downloads_shelf_pauses_resumes_and_cancels() {
+        let mut state = State::default();
+        state.open_tab(Some("https://example.com".into()));
+        drain(&mut state);
+        let engine_id = state.engine.inject_download(
+            engine::TabId(1),
+            "https://example.com/big.bin".into(),
+            r"C:\Downloads\big.bin".into(),
+            engine::DownloadStatus::InProgress,
+        );
+        assert_ne!(engine_id, 0);
+        drain(&mut state);
+        assert_eq!(state.downloads.len(), 1);
+        let local_id = state.downloads[0].id;
+        assert_eq!(state.downloads[0].status, DownloadStatus::InProgress);
+
+        state.pane = SidebarPane::Downloads;
+        let mut rt = Runtime::new(state, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        assert!(rt.find("download-pause-1").is_some());
+        assert!(rt.find("download-cancel-1").is_some());
+        assert!(rt.find("download-resume-1").is_none());
+        assert!(rt.find("download-open-1").is_none());
+
+        rt.state.pause_download(local_id);
+        drain(&mut rt.state);
+        assert_eq!(rt.state.downloads[0].status, DownloadStatus::Paused);
+
+        let mut paused = State::default();
+        paused.apply_events(vec![engine::EngineEvent::DownloadUpdated {
+            id: 1,
+            tab: engine::TabId(1),
+            url: "https://example.com/big.bin".into(),
+            path: r"C:\Downloads\big.bin".into(),
+            status: engine::DownloadStatus::Paused,
+        }]);
+        paused.pane = SidebarPane::Downloads;
+        let mut paused_rt = Runtime::new(paused, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        paused_rt.frame(0.0);
+        assert!(paused_rt.find("download-resume-1").is_some());
+        assert!(paused_rt.find("download-cancel-1").is_some());
+        assert!(paused_rt.find("download-pause-1").is_none());
+
+        rt.state.resume_download(local_id);
+        drain(&mut rt.state);
+        assert_eq!(rt.state.downloads[0].status, DownloadStatus::InProgress);
+
+        rt.state.cancel_download(local_id);
+        drain(&mut rt.state);
+        assert_eq!(rt.state.downloads[0].status, DownloadStatus::Interrupted);
+
+        let mut cancelled = State::default();
+        cancelled.apply_events(vec![engine::EngineEvent::DownloadUpdated {
+            id: 1,
+            tab: engine::TabId(1),
+            url: "https://example.com/big.bin".into(),
+            path: r"C:\Downloads\big.bin".into(),
+            status: engine::DownloadStatus::Interrupted,
+        }]);
+        cancelled.pane = SidebarPane::Downloads;
+        let mut cancelled_rt =
+            Runtime::new(cancelled, view::view, (1100.0, 740.0), Env::new(true, 2.0));
+        cancelled_rt.frame(0.0);
+        assert!(cancelled_rt.find("download-pause-1").is_none());
+        assert!(cancelled_rt.find("download-resume-1").is_none());
+        assert!(cancelled_rt.find("download-cancel-1").is_none());
+        assert_eq!(rt.state.engine.download_controls_requested(), 3);
+    }
+
+    #[test]
+    fn paused_downloads_load_as_interrupted() {
+        let dir = temp_profile_dir("paused-downloads");
+        let mut state = State::default();
+        state.enable_persistence(dir.clone());
+        state.apply_events(vec![engine::EngineEvent::DownloadUpdated {
+            id: 3,
+            tab: engine::TabId(1),
+            url: "https://example.com/paused.bin".into(),
+            path: r"C:\Downloads\paused.bin".into(),
+            status: engine::DownloadStatus::Paused,
+        }]);
+        state.persist_if_changed();
+
+        let mut restored = State::default();
+        restored.enable_persistence(dir.clone());
+        assert_eq!(restored.downloads.len(), 1);
         assert_eq!(restored.downloads[0].status, DownloadStatus::Interrupted);
         let _ = std::fs::remove_dir_all(&dir);
     }

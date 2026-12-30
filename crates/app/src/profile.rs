@@ -63,11 +63,12 @@ pub struct DownloadEntry {
     pub finished_at_ms: u64,
 }
 
-/// Persisted download status. In-progress rows become interrupted on load.
+/// Persisted download status. In-progress and paused rows become interrupted on load.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadStatus {
     InProgress,
+    Paused,
     #[default]
     Completed,
     Interrupted,
@@ -77,6 +78,7 @@ impl DownloadStatus {
     pub fn from_engine(status: engine::DownloadStatus) -> Self {
         match status {
             engine::DownloadStatus::InProgress => Self::InProgress,
+            engine::DownloadStatus::Paused => Self::Paused,
             engine::DownloadStatus::Completed => Self::Completed,
             engine::DownloadStatus::Interrupted => Self::Interrupted,
         }
@@ -85,9 +87,14 @@ impl DownloadStatus {
     pub fn label(self) -> &'static str {
         match self {
             Self::InProgress => "Downloading",
+            Self::Paused => "Paused",
             Self::Completed => "Completed",
             Self::Interrupted => "Interrupted",
         }
+    }
+
+    fn is_active(self) -> bool {
+        matches!(self, Self::InProgress | Self::Paused)
     }
 }
 
@@ -647,11 +654,14 @@ pub fn is_recordable_url(url: &str) -> bool {
     !url.is_empty() && url != "about:blank" && !url.starts_with("about:")
 }
 
-/// Keep the newest downloads and turn leftover in-progress rows into interrupted.
+/// Keep the newest downloads and turn leftover in-progress or paused rows into interrupted.
 pub fn normalize_downloads(mut downloads: Vec<DownloadEntry>) -> Vec<DownloadEntry> {
     for entry in &mut downloads {
-        if entry.status == DownloadStatus::InProgress {
+        if entry.status.is_active() {
             entry.status = DownloadStatus::Interrupted;
+            if entry.finished_at_ms == 0 {
+                entry.finished_at_ms = now_ms();
+            }
         }
     }
     if downloads.len() > MAX_DOWNLOADS {
@@ -922,5 +932,22 @@ mod tests {
                 .all(|entry| entry.status != DownloadStatus::InProgress)
         );
         assert_eq!(download_file_name(r"C:\Downloads\report.pdf"), "report.pdf");
+
+        let paused = normalize_downloads(vec![DownloadEntry {
+            id: 9,
+            url: "https://example.com/paused.bin".into(),
+            path: r"C:\Downloads\paused.bin".into(),
+            status: DownloadStatus::Paused,
+            finished_at_ms: 0,
+        }]);
+        assert_eq!(paused[0].status, DownloadStatus::Interrupted);
+        assert_ne!(paused[0].finished_at_ms, 0);
+
+        let legacy = r#"{"downloads":[{"id":1,"url":"https://example.com/a.bin","path":"C:\\Downloads\\a.bin","status":"in_progress","finished_at_ms":0}]}"#;
+        let parsed: Profile = serde_json::from_str(legacy).expect("legacy downloads");
+        assert_eq!(parsed.downloads[0].status, DownloadStatus::InProgress);
+        let paused_json = r#"{"downloads":[{"id":2,"status":"paused"}]}"#;
+        let parsed: Profile = serde_json::from_str(paused_json).expect("paused downloads");
+        assert_eq!(parsed.downloads[0].status, DownloadStatus::Paused);
     }
 }
