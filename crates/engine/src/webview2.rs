@@ -20,6 +20,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL,
     COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE,
     COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED,
     COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER,
     COREWEBVIEW2_TRACKING_PREVENTION_LEVEL, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
@@ -62,8 +63,8 @@ use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, PWSTR};
 
 use crate::{
     BrowserEngine, ContextMenuEntry, DownloadStartPlan, DownloadStatus, EngineCommand, EngineEvent,
-    TabId, TrackingPreventionLevel, font_size_script, plan_download_start,
-    should_block_http_navigation, should_open_new_tab,
+    TabId, TrackingPreventionLevel, font_size_script, map_webview_download_status,
+    plan_download_start, should_block_http_navigation, should_open_new_tab,
 };
 
 struct Shared {
@@ -1339,15 +1340,20 @@ fn download_status(
             return DownloadStatus::InProgress;
         }
     }
-    if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
-        DownloadStatus::Completed
-    } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
-        DownloadStatus::Interrupted
-    } else if shared.paused_downloads.borrow().contains(&id) {
-        DownloadStatus::Paused
+    let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+    let user_paused = if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+        // SAFETY: `operation` is a live download on the UI thread.
+        let read_reason = unsafe { operation.InterruptReason(&mut reason).is_ok() };
+        read_reason && reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED
     } else {
-        DownloadStatus::InProgress
-    }
+        false
+    };
+    map_webview_download_status(
+        state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+        state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+        user_paused,
+        shared.paused_downloads.borrow().contains(&id),
+    )
 }
 
 fn set_download_path(args: &ICoreWebView2DownloadStartingEventArgs, dest: &Path) {

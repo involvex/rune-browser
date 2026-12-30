@@ -659,6 +659,9 @@ pub fn normalize_downloads(mut downloads: Vec<DownloadEntry>) -> Vec<DownloadEnt
     for entry in &mut downloads {
         if entry.status.is_active() {
             entry.status = DownloadStatus::Interrupted;
+            if entry.finished_at_ms == 0 {
+                entry.finished_at_ms = now_ms();
+            }
         }
     }
     if downloads.len() > MAX_DOWNLOADS {
@@ -938,6 +941,7 @@ mod tests {
             finished_at_ms: 0,
         }]);
         assert_eq!(paused[0].status, DownloadStatus::Interrupted);
+        assert_ne!(paused[0].finished_at_ms, 0);
 
         let legacy = r#"{"downloads":[{"id":1,"url":"https://example.com/a.bin","path":"C:\\Downloads\\a.bin","status":"in_progress","finished_at_ms":0}]}"#;
         let parsed: Profile = serde_json::from_str(legacy).expect("legacy downloads");

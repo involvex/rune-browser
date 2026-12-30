@@ -309,6 +309,27 @@ pub trait BrowserEngine {
     }
 }
 
+/// Map a WebView2 download state onto the shelf. A user pause reports
+/// `INTERRUPTED` with reason `USER_PAUSED`; that stays [`DownloadStatus::Paused`].
+pub fn map_webview_download_status(
+    completed: bool,
+    interrupted: bool,
+    user_paused: bool,
+    locally_paused: bool,
+) -> DownloadStatus {
+    if completed {
+        DownloadStatus::Completed
+    } else if interrupted && user_paused {
+        DownloadStatus::Paused
+    } else if interrupted {
+        DownloadStatus::Interrupted
+    } else if locally_paused {
+        DownloadStatus::Paused
+    } else {
+        DownloadStatus::InProgress
+    }
+}
+
 /// Suggested download file name from a WebView2 `ResultFilePath`.
 pub fn download_file_name(suggested_path: &str) -> String {
     Path::new(suggested_path)
@@ -587,5 +608,29 @@ mod tests {
             DownloadStartPlan::AutoSave(dir.join("report (1).pdf"))
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_paused_interrupt_stays_paused() {
+        assert_eq!(
+            map_webview_download_status(false, true, true, false),
+            DownloadStatus::Paused
+        );
+        assert_eq!(
+            map_webview_download_status(false, true, false, false),
+            DownloadStatus::Interrupted
+        );
+        assert_eq!(
+            map_webview_download_status(true, false, false, true),
+            DownloadStatus::Completed
+        );
+        assert_eq!(
+            map_webview_download_status(false, false, false, true),
+            DownloadStatus::Paused
+        );
+        assert_eq!(
+            map_webview_download_status(false, false, false, false),
+            DownloadStatus::InProgress
+        );
     }
 }
