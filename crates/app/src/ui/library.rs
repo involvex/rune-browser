@@ -128,6 +128,9 @@ pub fn downloads_pane(s: &State, k: &Kit) -> El {
         let id = entry.id;
         let can_open = entry.status == DownloadStatus::Completed && !entry.path.is_empty();
         let can_folder = !entry.path.is_empty();
+        let can_pause = entry.status == DownloadStatus::InProgress;
+        let can_resume = entry.status == DownloadStatus::Paused;
+        let can_cancel = can_pause || can_resume;
         let when = if entry.finished_at_ms == 0 {
             entry.status.label().to_string()
         } else {
@@ -157,6 +160,30 @@ pub fn downloads_pane(s: &State, k: &Kit) -> El {
                     .on_press(move |s: &mut State| s.open_download_folder(id))
                     .build(k)
                     .key(format!("download-folder-{id}")),
+            );
+        }
+        if can_pause {
+            actions = actions.child(
+                Button::new("Pause")
+                    .on_press(move |s: &mut State| s.pause_download(id))
+                    .build(k)
+                    .key(format!("download-pause-{id}")),
+            );
+        }
+        if can_resume {
+            actions = actions.child(
+                Button::new("Resume")
+                    .on_press(move |s: &mut State| s.resume_download(id))
+                    .build(k)
+                    .key(format!("download-resume-{id}")),
+            );
+        }
+        if can_cancel {
+            actions = actions.child(
+                Button::new("Cancel")
+                    .on_press(move |s: &mut State| s.cancel_download(id))
+                    .build(k)
+                    .key(format!("download-cancel-{id}")),
             );
         }
         list = list.child(

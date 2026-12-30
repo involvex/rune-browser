@@ -12,6 +12,13 @@ use crate::{
     TrackingPreventionLevel,
 };
 
+struct MockDownload {
+    tab: TabId,
+    url: String,
+    path: String,
+    status: DownloadStatus,
+}
+
 #[derive(Default)]
 struct MockTab {
     url: String,
@@ -49,7 +56,9 @@ pub struct MockEngine {
     pub cookies_cleared: u32,
     pub browsing_data_cleared: u32,
     pub prints_requested: u32,
+    pub download_controls_requested: u32,
     next_download_id: u64,
+    downloads: HashMap<u64, MockDownload>,
 }
 
 impl Default for MockEngine {
@@ -79,7 +88,9 @@ impl MockEngine {
             cookies_cleared: 0,
             browsing_data_cleared: 0,
             prints_requested: 0,
+            download_controls_requested: 0,
             next_download_id: 1,
+            downloads: HashMap::new(),
         }
     }
 
@@ -106,11 +117,22 @@ impl MockEngine {
     ) -> u64 {
         let id = self.next_download_id;
         self.next_download_id = self.next_download_id.saturating_add(1);
+        let url = url.into();
+        let path = path.into();
+        self.downloads.insert(
+            id,
+            MockDownload {
+                tab,
+                url: url.clone(),
+                path: path.clone(),
+                status,
+            },
+        );
         self.push(EngineEvent::DownloadUpdated {
             id,
             tab,
-            url: url.into(),
-            path: path.into(),
+            url,
+            path,
             status,
         });
         id
@@ -125,12 +147,53 @@ impl MockEngine {
         path: impl Into<String>,
         status: DownloadStatus,
     ) {
+        let url = url.into();
+        let path = path.into();
+        self.downloads.insert(
+            id,
+            MockDownload {
+                tab,
+                url: url.clone(),
+                path: path.clone(),
+                status,
+            },
+        );
         self.push(EngineEvent::DownloadUpdated {
             id,
             tab,
-            url: url.into(),
-            path: path.into(),
+            url,
+            path,
             status,
+        });
+    }
+
+    fn control_download(&mut self, id: u64, next: DownloadStatus) {
+        self.download_controls_requested = self.download_controls_requested.saturating_add(1);
+        let Some(download) = self.downloads.get_mut(&id) else {
+            return;
+        };
+        let allowed = match next {
+            DownloadStatus::Paused => download.status == DownloadStatus::InProgress,
+            DownloadStatus::InProgress => download.status == DownloadStatus::Paused,
+            DownloadStatus::Interrupted => {
+                download.status == DownloadStatus::InProgress
+                    || download.status == DownloadStatus::Paused
+            }
+            DownloadStatus::Completed => false,
+        };
+        if !allowed {
+            return;
+        }
+        download.status = next;
+        let tab = download.tab;
+        let url = download.url.clone();
+        let path = download.path.clone();
+        self.push(EngineEvent::DownloadUpdated {
+            id,
+            tab,
+            url,
+            path,
+            status: next,
         });
     }
 
@@ -360,6 +423,15 @@ impl BrowserEngine for MockEngine {
                 self.tab_mut(tab);
                 self.prints_requested = self.prints_requested.saturating_add(1);
             }
+            EngineCommand::PauseDownload { id } => {
+                self.control_download(id, DownloadStatus::Paused);
+            }
+            EngineCommand::ResumeDownload { id } => {
+                self.control_download(id, DownloadStatus::InProgress);
+            }
+            EngineCommand::CancelDownload { id } => {
+                self.control_download(id, DownloadStatus::Interrupted);
+            }
         }
     }
 
@@ -455,6 +527,20 @@ impl BrowserEngine for MockEngine {
 
     fn prints_requested(&self) -> u32 {
         self.prints_requested
+    }
+
+    fn inject_download(
+        &mut self,
+        tab: TabId,
+        url: String,
+        path: String,
+        status: DownloadStatus,
+    ) -> u64 {
+        MockEngine::inject_download(self, tab, url, path, status)
+    }
+
+    fn download_controls_requested(&self) -> u32 {
+        self.download_controls_requested
     }
 }
 
@@ -682,5 +768,55 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn pause_resume_and_cancel_tracked_downloads() {
+        let mut engine = MockEngine::new();
+        let tab = TabId(1);
+        let id = engine.inject_download(
+            tab,
+            "https://example.com/big.bin",
+            r"C:\Downloads\big.bin",
+            DownloadStatus::InProgress,
+        );
+        let _ = engine.drain_events();
+
+        engine.send(EngineCommand::PauseDownload { id });
+        let paused = engine.drain_events();
+        assert_eq!(engine.download_controls_requested(), 1);
+        assert!(matches!(
+            paused.as_slice(),
+            [EngineEvent::DownloadUpdated {
+                status: DownloadStatus::Paused,
+                ..
+            }]
+        ));
+
+        engine.send(EngineCommand::ResumeDownload { id });
+        let resumed = engine.drain_events();
+        assert_eq!(engine.download_controls_requested(), 2);
+        assert!(matches!(
+            resumed.as_slice(),
+            [EngineEvent::DownloadUpdated {
+                status: DownloadStatus::InProgress,
+                ..
+            }]
+        ));
+
+        engine.send(EngineCommand::CancelDownload { id });
+        let cancelled = engine.drain_events();
+        assert_eq!(engine.download_controls_requested(), 3);
+        assert!(matches!(
+            cancelled.as_slice(),
+            [EngineEvent::DownloadUpdated {
+                status: DownloadStatus::Interrupted,
+                ..
+            }]
+        ));
+
+        engine.send(EngineCommand::PauseDownload { id: 99 });
+        assert!(engine.drain_events().is_empty());
+        assert_eq!(engine.download_controls_requested(), 4);
     }
 }

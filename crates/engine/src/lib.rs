@@ -28,6 +28,7 @@ pub struct TabId(pub u64);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DownloadStatus {
     InProgress,
+    Paused,
     #[default]
     Completed,
     Interrupted,
@@ -144,6 +145,18 @@ pub enum EngineCommand {
     /// Open the print dialog for `tab`. Older WebView2 runtimes skip print.
     Print {
         tab: TabId,
+    },
+    /// Pause an in-progress download. Unknown ids are ignored.
+    PauseDownload {
+        id: u64,
+    },
+    /// Resume a paused download. Unknown ids are ignored.
+    ResumeDownload {
+        id: u64,
+    },
+    /// Cancel an in-progress or paused download. Unknown ids are ignored.
+    CancelDownload {
+        id: u64,
     },
 }
 
@@ -278,6 +291,20 @@ pub trait BrowserEngine {
     }
     /// How many times [`EngineCommand::Print`] ran. Zero when the backend does not record it.
     fn prints_requested(&self) -> u32 {
+        0
+    }
+    /// Push a fake download update. Returns `0` when the backend does not record it.
+    fn inject_download(
+        &mut self,
+        _tab: TabId,
+        _url: String,
+        _path: String,
+        _status: DownloadStatus,
+    ) -> u64 {
+        0
+    }
+    /// How many pause, resume, or cancel download commands ran.
+    fn download_controls_requested(&self) -> u32 {
         0
     }
 }

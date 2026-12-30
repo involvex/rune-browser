@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -88,6 +88,8 @@ struct Shared {
     browsing_data_cleared: RefCell<u32>,
     prints_requested: RefCell<u32>,
     next_download_id: RefCell<u64>,
+    download_ops: RefCell<HashMap<u64, (TabId, ICoreWebView2DownloadOperation)>>,
+    paused_downloads: RefCell<HashSet<u64>>,
 }
 
 impl Shared {
@@ -174,6 +176,8 @@ impl WebView2Engine {
                 browsing_data_cleared: RefCell::new(0),
                 prints_requested: RefCell::new(0),
                 next_download_id: RefCell::new(1),
+                download_ops: RefCell::new(HashMap::new()),
+                paused_downloads: RefCell::new(HashSet::new()),
             }),
             pending_create: Vec::new(),
         })
@@ -746,6 +750,15 @@ impl BrowserEngine for WebView2Engine {
             EngineCommand::Print { tab } => {
                 self.dispatch_print(tab);
             }
+            EngineCommand::PauseDownload { id } => {
+                self.pause_download(id);
+            }
+            EngineCommand::ResumeDownload { id } => {
+                self.resume_download(id);
+            }
+            EngineCommand::CancelDownload { id } => {
+                self.cancel_download(id);
+            }
         }
     }
 
@@ -919,6 +932,52 @@ impl WebView2Engine {
                 live.pending_print = true;
             }
         }
+    }
+
+    fn pause_download(&self, id: u64) {
+        let Some((tab, operation)) = self.shared.download_ops.borrow().get(&id).cloned() else {
+            return;
+        };
+        // SAFETY: `operation` is a live download retained from DownloadStarting on the UI thread.
+        unsafe {
+            if operation.Pause().is_err() {
+                return;
+            }
+        }
+        self.shared.paused_downloads.borrow_mut().insert(id);
+        emit_download(tab, id, &operation, &self.shared);
+    }
+
+    fn resume_download(&self, id: u64) {
+        let Some((tab, operation)) = self.shared.download_ops.borrow().get(&id).cloned() else {
+            return;
+        };
+        let mut can_resume = BOOL(0);
+        // SAFETY: `operation` is a live download retained from DownloadStarting on the UI thread.
+        unsafe {
+            if operation.CanResume(&mut can_resume).is_err() || !can_resume.as_bool() {
+                return;
+            }
+            if operation.Resume().is_err() {
+                return;
+            }
+        }
+        self.shared.paused_downloads.borrow_mut().remove(&id);
+        emit_download(tab, id, &operation, &self.shared);
+    }
+
+    fn cancel_download(&self, id: u64) {
+        let Some((tab, operation)) = self.shared.download_ops.borrow().get(&id).cloned() else {
+            return;
+        };
+        // SAFETY: `operation` is a live download retained from DownloadStarting on the UI thread.
+        unsafe {
+            if operation.Cancel().is_err() {
+                return;
+            }
+        }
+        self.shared.paused_downloads.borrow_mut().remove(&id);
+        emit_download(tab, id, &operation, &self.shared);
     }
 
     fn webview(&self, tab: TabId) -> Option<ICoreWebView2> {
@@ -1209,10 +1268,14 @@ fn track_download(tab: TabId, args: &ICoreWebView2DownloadStartingEventArgs, sha
         next
     };
     emit_download(tab, id, &operation, shared);
-    let status = download_status(&operation);
-    if status != DownloadStatus::InProgress {
+    let status = download_status(id, &operation, shared);
+    if status != DownloadStatus::InProgress && status != DownloadStatus::Paused {
         return;
     }
+    shared
+        .download_ops
+        .borrow_mut()
+        .insert(id, (tab, operation.clone()));
     let state_shared = Rc::clone(shared);
     let mut token = 0i64;
     // SAFETY: `operation` is the live download from DownloadStarting on the UI thread.
@@ -1250,16 +1313,25 @@ fn emit_download(tab: TabId, id: u64, operation: &ICoreWebView2DownloadOperation
             Ok(result)
         })
     };
+    let status = download_status(id, operation, shared);
+    if status == DownloadStatus::Completed || status == DownloadStatus::Interrupted {
+        shared.download_ops.borrow_mut().remove(&id);
+        shared.paused_downloads.borrow_mut().remove(&id);
+    }
     shared.push(EngineEvent::DownloadUpdated {
         id,
         tab,
         url,
         path,
-        status: download_status(operation),
+        status,
     });
 }
 
-fn download_status(operation: &ICoreWebView2DownloadOperation) -> DownloadStatus {
+fn download_status(
+    id: u64,
+    operation: &ICoreWebView2DownloadOperation,
+    shared: &Shared,
+) -> DownloadStatus {
     let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
     // SAFETY: `operation` is a live download on the UI thread.
     unsafe {
@@ -1271,6 +1343,8 @@ fn download_status(operation: &ICoreWebView2DownloadOperation) -> DownloadStatus
         DownloadStatus::Completed
     } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
         DownloadStatus::Interrupted
+    } else if shared.paused_downloads.borrow().contains(&id) {
+        DownloadStatus::Paused
     } else {
         DownloadStatus::InProgress
     }
