@@ -43,6 +43,8 @@ Not loaded (each present key becomes a load warning shown in Settings): `backgro
 
 Rune Browser can install a folder or a `.rune-ext.zip`. Settings also export an installed extension as `{id}-{version}.rune-ext.zip`.
 
+Installs come from local paths only: the Settings install field rejects remote URLs. Installing is a two-step action in Settings (Install, then Confirm install) and new extensions always start disabled; flip the switch in Settings to enable one. On install the folder (or the extracted zip staging folder) is copied into `<profile>/extensions/<id>/`, and that installed copy is the source of truth — editing the original folder afterwards has no effect, and removing the extension deletes the profile copy. Per-extension storage lives next to the installed copy as `storage.json` (only written when the `storage` permission is present); **Reset storage** rewrites it as an empty object. Export writes `<profile>/extensions-export/{id}-{version}.rune-ext.zip` and Settings shows the exported path together with the content hash.
+
 The zip stores the manifest at the archive root under its original name — `rune-extension.json` for first-party extensions, `manifest.json` for Chrome subset installs — plus the referenced assets with `/` separators. Import rejects zip-slip names (`../`, absolute paths, drive prefixes) before extraction, then runs the same `load_from_dir` validation as a folder install.
 
 ## Content hash
